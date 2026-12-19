@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>InfiniteDrive — Nuvem ilimitada no Telegram</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>☁️</text></svg>" />
+  <link rel="stylesheet" href="style.css" />
+  <script>
+    // aplica o tema salvo antes de desenhar a página (evita "piscar")
+    document.documentElement.dataset.theme = localStorage.getItem("id-theme") || "dark";
+  </script>
+</head>
+<body>
+  <!-- ===================== LOGIN ===================== -->
+  <section id="login" class="login hidden">
+    <div class="login-hero">
+      <div class="brand big"><span class="logo">☁️</span> InfiniteDrive</div>
+      <h1>Armazenamento <span class="grad">ilimitado</span>, de graça, na sua própria conta do Telegram.</h1>
+      <ul class="perks">
+        <li><span>♾️</span> Espaço sem limite</li>
+        <li><span>🎬</span> Assista vídeos sem baixar</li>
+        <li><span>📁</span> Pastas, favoritos e busca</li>
+        <li><span>🔒</span> Só você acessa seus arquivos</li>
+      </ul>
+    </div>
+
+    <div class="login-card">
+      <h2>Entrar</h2>
+      <div class="steps-indicator"><i class="on"></i><i></i><i></i></div>
+
+      <form id="step-phone" class="step">
+        <label>API ID
+          <input name="apiId" inputmode="numeric" placeholder="1234567" required />
+        </label>
+        <label>API Hash
+          <input name="apiHash" placeholder="a1b2c3d4..." autocomplete="off" required />
+        </label>
+        <p class="hint">Crie os dois em <a href="https://my.telegram.org/apps" target="_blank" rel="noopener">my.telegram.org/apps</a> (plataforma: Desktop).</p>
+        <label>Telefone (com DDI)
+          <input name="phone" type="tel" placeholder="+5511999999999" required />
+        </label>
+        <button class="btn primary" type="submit">Enviar código →</button>
+      </form>
+
+      <form id="step-code" class="step hidden">
+        <p>Digite o código que chegou no seu app do Telegram.</p>
+        <label>Código
+          <input name="code" class="code-input" inputmode="numeric" autocomplete="one-time-code" placeholder="• • • • •" required />
+        </label>
+        <button class="btn primary" type="submit">Entrar</button>
+        <button class="btn ghost" type="button" data-back>← Voltar</button>
+      </form>
+
+      <form id="step-password" class="step hidden">
+        <p>Sua conta tem verificação em duas etapas. Digite a senha.</p>
+        <label>Senha
+          <input name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <button class="btn primary" type="submit">Entrar</button>
+        <button class="btn ghost" type="button" data-back>← Voltar</button>
+      </form>
+
+      <p id="login-error" class="error"></p>
+    </div>
+  </section>
+
+  <!-- ===================== DRIVE ===================== -->
+  <section id="drive" class="app hidden">
+    <aside id="sidebar" class="sidebar">
+      <div class="brand"><span class="logo">☁️</span> InfiniteDrive</div>
+
+      <div class="new-wrap">
+        <button id="new-btn" class="btn primary new-btn">＋ Novo</button>
+        <div id="new-menu" class="menu hidden">
+          <button data-new="files">⬆️ Enviar arquivos</button>
+          <button data-new="folder-upload">🗂️ Enviar uma pasta inteira</button>
+          <hr />
+          <button data-new="folder">📁 Nova pasta</button>
+        </div>
+        <input id="file-input" type="file" multiple hidden />
+        <input id="folder-input" type="file" webkitdirectory multiple hidden />
+      </div>
+
+      <nav id="nav" class="nav">
+        <button data-view="folder" class="active"><span>☁️</span> Minha nuvem</button>
+        <button data-view="recent"><span>🕒</span> Recentes</button>
+        <button data-view="favorites"><span>⭐</span> Favoritos</button>
+        <div class="nav-title">Categorias</div>
+        <button data-view="image"><span>🖼️</span> Fotos <b data-count="image"></b></button>
+        <button data-view="video"><span>🎬</span> Vídeos <b data-count="video"></b></button>
+        <button data-view="audio"><span>🎵</span> Músicas <b data-count="audio"></b></button>
+        <button data-view="doc"><span>📄</span> Documentos <b data-count="doc"></b></button>
+      </nav>
+
+      <div class="storage">
+        <div class="storage-head">
+          <span>Armazenamento</span>
+          <span class="infinite">∞</span>
+        </div>
+        <div class="storage-used" id="storage-used">0 B</div>
+        <div class="storage-sub">usados de <b>espaço ilimitado</b></div>
+        <div class="storage-bar" id="storage-bar"></div>
+        <div class="storage-legend" id="storage-legend"></div>
+        <div class="backup-line" id="backup-line" title="Suas pastas e nomes ficam guardados também no Telegram. Se formatar o PC, é só fazer login de novo."></div>
+        <button id="recover-btn" class="link-btn" type="button">🔄 Recuperar arquivos do Telegram</button>
+      </div>
+
+      <div class="user-box">
+        <div class="avatar" id="avatar"></div>
+        <div class="user-info">
+          <b id="user-name"></b>
+          <small id="user-handle"></small>
+        </div>
+        <button id="logout" class="icon-btn" title="Sair">⏻</button>
+      </div>
+    </aside>
+
+    <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
+    <main class="main">
+      <header class="topbar">
+        <button id="menu-toggle" class="icon-btn menu-toggle" title="Menu">☰</button>
+        <div class="search">
+          <span>🔍</span>
+          <input id="search" type="search" placeholder="Buscar em toda a nuvem..." />
+        </div>
+        <div class="top-actions">
+          <select id="sort" title="Ordenar">
+            <option value="date-desc">Mais recentes</option>
+            <option value="date-asc">Mais antigos</option>
+            <option value="name-asc">Nome (A–Z)</option>
+            <option value="name-desc">Nome (Z–A)</option>
+            <option value="size-desc">Maiores</option>
+            <option value="size-asc">Menores</option>
+          </select>
+          <div class="seg">
+            <button id="view-grid" title="Grade">▦</button>
+            <button id="view-list" title="Lista">☰</button>
+          </div>
+          <button id="theme-toggle" class="icon-btn" title="Tema claro/escuro">🌙</button>
+        </div>
+      </header>
+
+      <div class="page">
+        <div class="page-head">
+          <nav id="breadcrumbs" class="breadcrumbs"></nav>
+          <div id="page-sub" class="page-sub"></div>
+        </div>
+
+        <div id="selection-bar" class="selection-bar hidden">
+          <b id="sel-count"></b>
+          <div class="sel-actions">
+            <button class="btn small" data-bulk="download">⬇️ Baixar</button>
+            <button class="btn small" data-bulk="move">📂 Mover</button>
+            <button class="btn small" data-bulk="favorite">⭐ Favoritar</button>
+            <button class="btn small danger" data-bulk="delete">🗑️ Excluir</button>
+            <button class="icon-btn" data-bulk="clear" title="Limpar seleção">✕</button>
+          </div>
+        </div>
+
+        <section id="folders-section" class="section hidden">
+          <h3>Pastas</h3>
+          <div id="folders" class="folder-grid"></div>
+        </section>
+
+        <section id="files-section" class="section hidden">
+          <h3>Arquivos</h3>
+          <div id="files" class="file-grid"></div>
+        </section>
+
+        <div id="empty" class="empty hidden">
+          <div class="empty-art">☁️</div>
+          <h3 id="empty-title">Sua nuvem está vazia</h3>
+          <p id="empty-text" class="muted">Arraste arquivos para esta janela ou clique em <b>＋ Novo</b>.</p>
+        </div>
+      </div>
+    </main>
+
+    <!-- painel de envios -->
+    <aside id="uploads" class="uploads hidden">
+      <div class="uploads-head">
+        <b id="uploads-title">Envios</b>
+        <div>
+          <button id="uploads-min" class="icon-btn" title="Minimizar">▾</button>
+          <button id="uploads-close" class="icon-btn" title="Fechar">✕</button>
+        </div>
+      </div>
+      <div id="uploads-list" class="uploads-list"></div>
+    </aside>
+
+    <div id="dropzone" class="dropzone hidden">
+      <div class="drop-card">
+        <div class="drop-icon">⬆️</div>
+        <b>Solte para enviar</b>
+        <span id="drop-target"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- menu do botão direito -->
+  <div id="ctx" class="menu ctx hidden"></div>
+
+  <!-- diálogo genérico -->
+  <div id="dialog" class="modal hidden">
+    <form id="dialog-box" class="dialog">
+      <h3 id="dialog-title"></h3>
+      <p id="dialog-text" class="muted"></p>
+      <input id="dialog-input" class="hidden" />
+      <div id="dialog-tree" class="tree hidden"></div>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost" id="dialog-cancel">Cancelar</button>
+        <button type="submit" class="btn primary" id="dialog-ok">OK</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- prévia -->
+  <div id="preview" class="modal preview hidden">
+    <div class="preview-top">
+      <div class="preview-name">
+        <span id="preview-icon"></span>
+        <div>
+          <b id="preview-title"></b>
+          <small id="preview-meta"></small>
+        </div>
+      </div>
+      <div class="preview-actions">
+        <button id="preview-fav" class="icon-btn" title="Favoritar">☆</button>
+        <a id="preview-download" class="icon-btn" title="Baixar" href="#">⬇️</a>
+        <button id="preview-close" class="icon-btn" title="Fechar (Esc)">✕</button>
+      </div>
+    </div>
+    <button id="preview-prev" class="nav-arrow left" title="Anterior (←)">‹</button>
+    <div id="preview-body" class="preview-body"></div>
+    <button id="preview-next" class="nav-arrow right" title="Próximo (→)">›</button>
+  </div>
+
+  <div id="toasts" class="toasts"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

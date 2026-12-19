@@ -1,0 +1,16 @@
+{
+  "name": "infinitedrive",
+  "version": "1.0.0",
+  "description": "InfiniteDrive - sua nuvem pessoal ilimitada usando o Telegram como armazenamento",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "big-integer": "^1.6.52",
+    "express": "^4.21.2",
+    "multer": "^2.0.1",
+    "telegram": "^2.26.22"
+  }
+}
