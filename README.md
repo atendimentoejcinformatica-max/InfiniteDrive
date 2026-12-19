@@ -11,13 +11,15 @@ músicas e PDFs.
 - Envie arquivos ou pastas inteiras arrastando para a janela, com velocidade e tempo restante
 - Vídeos com avanço e retrocesso (streaming direto do Telegram)
 - Backup automático: formatou o PC, é só fazer login de novo
+- **💻 Backup do PC**: envia sozinho a Área de Trabalho, Documentos, Imagens, Músicas, Vídeos e Downloads
+- **🗑️ Lixeira**: o que você exclui fica 30 dias guardado e dá para restaurar
 - Roda só no seu computador: ninguém de fora acessa
 
 ## ⬇️ Como instalar (Windows)
 
 1. Vá em **[Releases](../../releases/latest)** e baixe o **`InfiniteDrive.exe`**.
 2. Dê dois cliques nele. O navegador abre sozinho no InfiniteDrive.
-3. Digite o número do seu Telegram com DDI (ex.: `+5511999999999`) e o código que chegar no app.
+3. Digite o número do seu Telegram com **+55** e o DDD (ex.: `+5511999999999`) e o código que chegar no app.
 
 Pronto! Arraste arquivos para a janela e eles vão para a sua nuvem.
 
@@ -33,6 +35,24 @@ Nada se perde. Os arquivos estão no Telegram, e a cada mudança o InfiniteDrive
 pastas nas Mensagens Salvas (`infinitedrive-backup.json` — não apague essa mensagem). Baixe o `.exe` de novo
 e faça login com o mesmo número: tudo volta sozinho. Se o backup tiver sido apagado, use o botão
 **🔄 Recuperar arquivos do Telegram**: ele remonta as pastas lendo a legenda de cada arquivo.
+
+## 💻 Backup do PC
+
+No menu **Backup do PC**, marque as pastas que quer guardar (Área de Trabalho, Documentos, Imagens, Músicas,
+Vídeos, Downloads) e ligue o backup automático. O InfiniteDrive confere as pastas de tempos em tempos
+(15 min, 1 hora, 6 horas ou 1 dia) e envia **só o que é novo ou foi alterado** para a pasta `Backup do PC`.
+
+- Funciona enquanto o InfiniteDrive estiver aberto. Ao abrir de novo, ele põe tudo em dia.
+- Apagou um arquivo do PC? A cópia continua na nuvem.
+- Alterou um arquivo? A versão nova vai para a nuvem, e a antiga fica 30 dias na Lixeira.
+- O primeiro envio pode demorar bastante: a tela mostra quanto falta de cada pasta antes de você ligar.
+- Arquivos temporários, atalhos e arquivos maiores que 2 GB (4 GB no Premium) são pulados.
+
+## 🗑️ Lixeira
+
+Excluir um arquivo ou pasta manda para a **Lixeira**: ele continua no Telegram e você pode **restaurar**
+quando quiser (logo depois de excluir também aparece um botão **Desfazer**). Depois de 30 dias, ou quando você
+clicar em **Excluir para sempre** / **Esvaziar lixeira**, ele é apagado do Telegram de verdade.
 
 ## Atalhos
 

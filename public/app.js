@@ -31,6 +31,7 @@ const VIEWS = {
   video: { title: "Vídeos", icon: "🎬", empty: "Nenhum vídeo ainda." },
   audio: { title: "Músicas", icon: "🎵", empty: "Nenhuma música ou áudio ainda." },
   doc: { title: "Documentos", icon: "📄", empty: "Nenhum documento ainda." },
+  trash: { title: "Lixeira", icon: "🗑️", empty: "Nada na lixeira. O que você excluir fica aqui por 30 dias, e dá para restaurar." },
 };
 const KIND_COLOR = { image: "var(--c-image)", video: "var(--c-video)", audio: "var(--c-audio)", doc: "var(--c-doc)" };
 const KIND_LABEL = { image: "Fotos", video: "Vídeos", audio: "Músicas", doc: "Documentos" };
@@ -111,10 +112,14 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-function toast(msg, type = "") {
-  const t = el("div", { className: `toast ${type}`, textContent: msg });
+// action (opcional): { label, fn } mostra um botão no aviso, como "Desfazer"
+function toast(msg, type = "", action = null) {
+  const t = el("div", { className: `toast ${type}` }, el("span", { textContent: msg }));
+  if (action) {
+    t.append(el("button", { textContent: action.label, onclick: () => { t.remove(); action.fn(); } }));
+  }
   $("#toasts").append(t);
-  setTimeout(() => t.remove(), 3500);
+  setTimeout(() => t.remove(), action ? 7000 : 3500);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -290,7 +295,16 @@ function enterDrive(user, welcome = false) {
 }
 
 async function load() {
-  const params = new URLSearchParams({ view: state.view, folder: state.folderId || "root" });
+  const pcbMode = state.view === "pcbackup" && !state.query;
+  $("#pcb-panel").classList.toggle("hidden", !pcbMode);
+  if (pcbMode) {
+    $$("#nav button").forEach((b) => b.classList.toggle("active", b.dataset.view === "pcbackup"));
+    ["#folders-section", "#files-section", "#empty", "#trash-bar", "#selection-bar"].forEach((s) => $(s).classList.add("hidden"));
+    $("#breadcrumbs").replaceChildren(el("span", { textContent: "💻 Backup do PC" }));
+    $("#page-sub").textContent = "Envia sozinho as pastas do seu computador para a nuvem";
+    return loadPcb(true);
+  }
+  const params = new URLSearchParams({ view: state.view === "pcbackup" ? "folder" : state.view, folder: state.folderId || "root" });
   if (state.query) params.set("q", state.query);
   try {
     state.data = await api(`/api/list?${params}`);
@@ -347,6 +361,9 @@ function render() {
   for (const k of Object.keys(KIND_LABEL)) {
     $(`[data-count="${k}"]`).textContent = data.stats.countByKind[k] || "";
   }
+  $('[data-count="trash"]').textContent = data.stats.trash?.count || "";
+  $("#trash-bar").classList.toggle("hidden", state.view !== "trash");
+  if (data.trashDays) $("#trash-days").textContent = data.trashDays;
   renderStorage(data.stats);
 
   // título
@@ -491,6 +508,11 @@ function showRecovered(r, manual = false) {
 }
 
 // ---------- cartões ----------
+function expireText(at) {
+  const days = Math.max(0, Math.ceil((at - Date.now()) / 86400000));
+  return days <= 1 ? "apaga em menos de 1 dia" : `apaga em ${days} dias`;
+}
+
 function folderCard(f) {
   const key = `folder:${f.id}`;
   const card = el(
@@ -502,10 +524,15 @@ function folderCard(f) {
       "div",
       { className: "f-text" },
       el("div", { className: "f-name", textContent: f.name, title: f.name }),
-      el("div", { className: "f-sub", textContent: `${f.items} ite${f.items === 1 ? "m" : "ns"}` })
+      el("div", { className: "f-sub", textContent: `${f.items} ite${f.items === 1 ? "m" : "ns"}${f.expiresAt ? ` · ${expireText(f.expiresAt)}` : ""}` })
     ),
     el("button", { className: "icon-btn more", title: "Mais opções", textContent: "⋯" })
   );
+  if (f.trashedAt) {
+    card.draggable = false;
+    bindItem(card, key, () => restoreItems([key]));
+    return card;
+  }
   bindItem(card, key, () => openFolder(f.id));
   makeDropTarget(card, f.id);
   return card;
@@ -515,7 +542,9 @@ function fileCard(f) {
   const key = `file:${f.id}`;
   const thumb = el("div", { className: "thumb", dataset: { thumbFor: f.id } });
   fillThumb(thumb, f);
-  const sub = state.view !== "folder" || state.query ? `${formatSize(f.size)} · ${f.location}` : `${formatSize(f.size)} · ${formatDate(f.createdAt)}`;
+  const sub = f.expiresAt
+    ? `${formatSize(f.size)} · ${expireText(f.expiresAt)}`
+    : state.view !== "folder" || state.query ? `${formatSize(f.size)} · ${f.location}` : `${formatSize(f.size)} · ${formatDate(f.createdAt)}`;
   const card = el(
     "div",
     { className: "card", draggable: true, dataset: { key } },
@@ -544,7 +573,7 @@ function fileRow(f, showLoc) {
     el("div", { className: "row-name" }, mini, el("span", { textContent: (f.favorite ? "⭐ " : "") + f.name, title: f.name })),
     el("div", { className: "meta c-loc", textContent: showLoc ? f.location : "" }),
     el("div", { className: "meta", textContent: formatSize(f.size) }),
-    el("div", { className: "meta c-date", textContent: formatDate(f.createdAt) }),
+    el("div", { className: `meta c-date${f.expiresAt ? " expire" : ""}`, textContent: f.expiresAt ? expireText(f.expiresAt) : formatDate(f.createdAt) }),
     el("button", { className: "icon-btn more", title: "Mais opções", textContent: "⋯" })
   );
   bindItem(row, key, () => openPreview(f));
@@ -631,6 +660,9 @@ function updateSelectionUI() {
   const n = state.selected.size;
   $(".page").classList.toggle("selecting", n > 0);
   $("#selection-bar").classList.toggle("hidden", !n);
+  const inTrash = state.view === "trash";
+  $$("#selection-bar [data-normal]").forEach((b) => b.classList.toggle("hidden", inTrash));
+  $$("#selection-bar [data-trash]").forEach((b) => b.classList.toggle("hidden", !inTrash));
   $("#sel-count").textContent = `${n} selecionado${n > 1 ? "s" : ""}`;
 }
 
@@ -643,7 +675,13 @@ function showContextMenu(key, x, y) {
   menu.replaceChildren();
   const add = (label, fn, cls = "") => menu.append(el("button", { className: cls, textContent: label, onclick: () => { hideContextMenu(); fn(); } }));
 
-  if (multi) {
+  if (state.view === "trash") {
+    if (multi) menu.append(el("div", { className: "muted", style: "padding:6px 12px;font-size:12px", textContent: `${keys.length} itens selecionados` }));
+    else if (type === "file") add("👁️ Visualizar", () => openPreview(item));
+    add("↩️ Restaurar", () => restoreItems(keys));
+    menu.append(el("hr"));
+    add("✖ Excluir para sempre", () => purgeItems(keys), "danger");
+  } else if (multi) {
     menu.append(el("div", { className: "muted", style: "padding:6px 12px;font-size:12px", textContent: `${keys.length} itens selecionados` }));
     add("⬇️ Baixar", () => bulkDownload(keys));
     add("📂 Mover para...", () => moveItems(keys));
@@ -769,28 +807,227 @@ async function setFavorite(keys, favorite) {
   load();
 }
 
+// ---------- Backup do PC ----------
+var pcbTimer = null;
+var pcbEstimate = null;
+
+async function loadPcb(fresh = false) {
+  clearTimeout(pcbTimer);
+  if (state.view !== "pcbackup" || state.query) return;
+  let data;
+  try {
+    data = await api("/api/pcbackup");
+  } catch (err) {
+    return toast(err.message, "error");
+  }
+  if (fresh) {
+    pcbEstimate = null;
+    api("/api/pcbackup/estimate")
+      .then((e) => {
+        pcbEstimate = e;
+        if (state.view === "pcbackup") renderPcb(data);
+      })
+      .catch(() => {});
+  }
+  renderPcb(data);
+  pcbTimer = setTimeout(loadPcb, data.status.running ? 1500 : 10000);
+}
+
+function renderPcb(data) {
+  const box = $("#pcb-panel");
+  const st = data.status;
+  const sel = new Set(data.libraries.filter((l) => l.selected).map((l) => l.key));
+  const save = async (body) => {
+    try {
+      await api("/api/pcbackup", { method: "POST", body });
+      loadPcb();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  // interruptor principal
+  const toggle = el("label", { className: "switch" },
+    el("input", { type: "checkbox", checked: data.enabled, onchange: (e) => {
+      if (e.target.checked && !sel.size) {
+        e.target.checked = false;
+        return toast("Marque pelo menos uma pasta abaixo", "error");
+      }
+      save({ enabled: e.target.checked });
+      toast(e.target.checked ? "💻 Backup automático ligado" : "Backup automático desligado");
+    } }),
+    el("span", { className: "slider" })
+  );
+  const head = el("div", { className: "pcb-head" },
+    el("div", {},
+      el("h3", { textContent: data.enabled ? "Backup automático ligado" : "Backup automático desligado" }),
+      el("p", { className: "muted", textContent: data.enabled
+        ? `Confere as pastas marcadas a cada ${intervalLabel(data.intervalMin)} e envia só o que é novo ou foi alterado.`
+        : "Ligue para o InfiniteDrive enviar sozinho as pastas marcadas abaixo." })
+    ),
+    toggle
+  );
+
+  // pastas
+  const libs = el("div", { className: "pcb-libs" }, ...data.libraries.map((l) => {
+    const est = pcbEstimate?.[l.key];
+    const info = !l.exists ? "Pasta não encontrada neste PC"
+      : !est ? "calculando..."
+      : !est.total ? "pasta vazia"
+      : est.count ? `${est.count} arquivo(s) para enviar · ${formatSize(est.size)}`
+      : "✓ tudo enviado";
+    return el("label", { className: `pcb-lib${l.selected ? " on" : ""}${l.exists ? "" : " off"}`, title: `${l.path || ""}\n${info}` },
+      el("input", { type: "checkbox", checked: l.selected, disabled: !l.exists, onchange: (e) => {
+        e.target.checked ? sel.add(l.key) : sel.delete(l.key);
+        save({ libraries: [...sel], ...(sel.size ? {} : { enabled: false }) });
+      } }),
+      el("span", { className: "pcb-ico", textContent: l.icon }),
+      el("div", { className: "pcb-text" },
+        el("b", { textContent: l.label }),
+        el("small", { className: "muted", textContent: l.path || "" }),
+        el("small", { className: "pcb-est", textContent: info })
+      )
+    );
+  }));
+
+  // frequência
+  const interval = el("select", { onchange: (e) => save({ intervalMin: Number(e.target.value) }) },
+    ...data.intervals.map((m) => el("option", { value: m, textContent: `A cada ${intervalLabel(m)}`, selected: m === data.intervalMin }))
+  );
+
+  // situação
+  let statusBox;
+  if (st.running) {
+    const overall = st.bytesTotal ? st.bytesDone / st.bytesTotal : 0;
+    statusBox = el("div", { className: "pcb-status running" },
+      el("b", { textContent: st.phase === "scan" ? "🔍 Procurando arquivos novos..." : `⬆️ Enviando ${st.done + 1} de ${st.total}` }),
+      st.current ? el("div", { className: "muted pcb-current", textContent: `${st.current} · ${Math.round(st.currentProgress * 100)}%` }) : null,
+      st.total ? el("div", { className: "bar" }, el("i", { style: `width:${Math.max(2, overall * 100)}%` })) : null,
+      st.total ? el("small", { className: "muted", textContent: `${formatSize(st.bytesDone)} de ${formatSize(st.bytesTotal)}` }) : null
+    );
+  } else {
+    const r = st.lastResult;
+    const lines = [];
+    if (data.lastRunAt) lines.push(`Última verificação: ${formatDate(data.lastRunAt)}`);
+    if (r) {
+      const parts = [];
+      if (r.uploaded) parts.push(`${r.uploaded} novo(s)`);
+      if (r.updated) parts.push(`${r.updated} atualizado(s)`);
+      if (r.skipped) parts.push(`${r.skipped} maior(es) que 2 GB pulado(s)`);
+      if (r.failed) parts.push(`${r.failed} com erro`);
+      lines.push(r.stopped ? "Parado por você" : parts.length ? parts.join(" · ") : "Nada novo para enviar ✓");
+    }
+    statusBox = el("div", { className: "pcb-status" },
+      el("b", { textContent: data.lastRunAt ? "✓ Backup em dia" : "Nenhum backup feito ainda" }),
+      ...lines.map((t) => el("div", { className: "muted", textContent: t })),
+      st.lastError ? el("div", { className: "pcb-error", textContent: `⚠️ ${st.lastError}` }) : null
+    );
+  }
+
+  const actions = el("div", { className: "pcb-actions" },
+    st.running
+      ? el("button", { className: "btn", textContent: "⏸ Parar", onclick: async () => { await api("/api/pcbackup/stop", { method: "POST" }); toast("Parando depois do arquivo atual..."); } })
+      : el("button", { className: "btn primary", textContent: "⬆️ Fazer backup agora", disabled: !sel.size, onclick: async () => {
+          try {
+            await api("/api/pcbackup/run", { method: "POST" });
+            setTimeout(loadPcb, 500);
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        } }),
+    data.rootFolderId ? el("button", { className: "btn", textContent: "📂 Ver arquivos na nuvem", onclick: () => openFolder(data.rootFolderId) }) : null,
+    el("label", { className: "pcb-interval" }, "Frequência ", interval)
+  );
+
+  const note = el("p", { className: "muted pcb-note" },
+    "Funciona enquanto o InfiniteDrive estiver aberto. Arquivos apagados do PC continuam na nuvem. Quando um arquivo muda, a versão antiga vai para a Lixeira por 30 dias. Os arquivos vão para a pasta ",
+    el("b", { textContent: data.root }), "."
+  );
+
+  box.replaceChildren(head, statusBox, actions, el("h4", { textContent: "Pastas para guardar" }), libs, note);
+  $("#pcb-dot").textContent = st.running ? "⬆️" : data.enabled ? "●" : "";
+}
+
+function intervalLabel(m) {
+  return m < 60 ? `${m} min` : m === 60 ? "1 hora" : m < 1440 ? `${m / 60} horas` : "1 dia";
+}
+
+// Excluir = mandar para a lixeira (dá para desfazer)
 async function deleteItems(keys) {
+  if (state.view === "trash") return purgeItems(keys);
   const items = keys.map(itemByKey).filter((x) => x.item);
-  const hasFolder = items.some((x) => x.type === "folder");
-  const label = items.length > 1 ? `${items.length} itens` : `"${items[0].item.name}"`;
-  const ok = await ask({
-    title: `Excluir ${label}?`,
-    text: `Isso também apaga ${hasFolder ? "as pastas, TUDO o que estiver dentro delas e " : ""}as mensagens no Telegram.\nNão dá para desfazer.`,
-    okText: "Excluir",
-    danger: true,
-  });
-  if (!ok) return;
+  if (!items.length) return;
+  const batches = [];
   for (const { type, item } of items) {
     try {
-      await api(`/api/${type}s/${item.id}`, { method: "DELETE" });
+      const r = await api(`/api/${type}s/${item.id}`, { method: "DELETE" });
+      batches.push(...(r.batches || []));
     } catch (err) {
       toast(`${item.name}: ${err.message}`, "error");
     }
   }
-  toast("Excluído 🗑️");
+  state.selected.clear();
+  load();
+  if (batches.length) {
+    const label = items.length > 1 ? `${items.length} itens movidos` : `"${items[0].item.name}" movido`;
+    toast(`🗑️ ${label} para a lixeira`, "", {
+      label: "Desfazer",
+      fn: async () => {
+        await api("/api/trash/restore", { method: "POST", body: { batches } });
+        toast("Restaurado ↩️");
+        load();
+      },
+    });
+  }
+}
+
+const batchesOf = (keys) => [...new Set(keys.map(itemByKey).filter((x) => x.item).map((x) => x.item.trashBatch))];
+
+async function restoreItems(keys) {
+  await api("/api/trash/restore", { method: "POST", body: { batches: batchesOf(keys) } });
+  toast(`↩️ ${keys.length > 1 ? `${keys.length} itens restaurados` : "Restaurado"}`);
   state.selected.clear();
   load();
 }
+
+async function purgeItems(keys) {
+  const items = keys.map(itemByKey).filter((x) => x.item);
+  const label = items.length > 1 ? `${items.length} itens` : `"${items[0].item.name}"`;
+  const ok = await ask({
+    title: `Excluir ${label} para sempre?`,
+    text: "Isso apaga os arquivos do Telegram também.\nNão dá para desfazer.",
+    okText: "Excluir para sempre",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api("/api/trash/purge", { method: "POST", body: { batches: batchesOf(keys) } });
+    toast("Excluído para sempre");
+  } catch (err) {
+    toast(err.message, "error");
+  }
+  state.selected.clear();
+  load();
+}
+
+$("#empty-trash").addEventListener("click", async () => {
+  const n = state.data?.stats?.trash?.count || 0;
+  if (!n) return toast("A lixeira já está vazia");
+  const ok = await ask({
+    title: "Esvaziar a lixeira?",
+    text: `${n} item(ns) (${formatSize(state.data.stats.trash.size)}) serão apagados do Telegram para sempre.\nNão dá para desfazer.`,
+    okText: "Esvaziar lixeira",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api("/api/trash/empty", { method: "POST" });
+    toast("Lixeira esvaziada");
+  } catch (err) {
+    toast(err.message, "error");
+  }
+  load();
+});
 
 $("#selection-bar").addEventListener("click", (e) => {
   const action = e.target.closest("[data-bulk]")?.dataset.bulk;
@@ -803,6 +1040,8 @@ $("#selection-bar").addEventListener("click", (e) => {
   else if (action === "move") moveItems(keys);
   else if (action === "favorite") setFavorite(keys, true);
   else if (action === "delete") deleteItems(keys);
+  else if (action === "restore") restoreItems(keys);
+  else if (action === "purge") purgeItems(keys);
 });
 
 async function newFolder() {

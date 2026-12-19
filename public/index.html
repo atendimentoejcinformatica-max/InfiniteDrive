@@ -99,6 +99,9 @@
         <button data-view="video"><span>🎬</span> Vídeos <b data-count="video"></b></button>
         <button data-view="audio"><span>🎵</span> Músicas <b data-count="audio"></b></button>
         <button data-view="doc"><span>📄</span> Documentos <b data-count="doc"></b></button>
+        <div class="nav-sep"></div>
+        <button data-view="pcbackup"><span>💻</span> Backup do PC <b id="pcb-dot"></b></button>
+        <button data-view="trash"><span>🗑️</span> Lixeira <b data-count="trash"></b></button>
       </nav>
 
       <div class="storage">
@@ -156,13 +159,22 @@
           <div id="page-sub" class="page-sub"></div>
         </div>
 
+        <div id="trash-bar" class="trash-bar hidden">
+          <span>🛟 Itens na lixeira continuam no Telegram e podem ser restaurados. Depois de <b id="trash-days">30</b> dias eles são apagados de vez.</span>
+          <button id="empty-trash" class="btn small danger">Esvaziar lixeira</button>
+        </div>
+
+        <section id="pcb-panel" class="pcb hidden"></section>
+
         <div id="selection-bar" class="selection-bar hidden">
           <b id="sel-count"></b>
           <div class="sel-actions">
-            <button class="btn small" data-bulk="download">⬇️ Baixar</button>
-            <button class="btn small" data-bulk="move">📂 Mover</button>
-            <button class="btn small" data-bulk="favorite">⭐ Favoritar</button>
-            <button class="btn small danger" data-bulk="delete">🗑️ Excluir</button>
+            <button class="btn small" data-bulk="download" data-normal>⬇️ Baixar</button>
+            <button class="btn small" data-bulk="move" data-normal>📂 Mover</button>
+            <button class="btn small" data-bulk="favorite" data-normal>⭐ Favoritar</button>
+            <button class="btn small danger" data-bulk="delete" data-normal>🗑️ Excluir</button>
+            <button class="btn small" data-bulk="restore" data-trash>↩️ Restaurar</button>
+            <button class="btn small danger" data-bulk="purge" data-trash>✖ Excluir para sempre</button>
             <button class="icon-btn" data-bulk="clear" title="Limpar seleção">✕</button>
           </div>
         </div>

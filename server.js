@@ -284,6 +284,7 @@ app.post(
 app.post(
   "/api/logout",
   wrap(async (req, res) => {
+    pcb.stopRequested = true; // para o Backup do PC
     if (client) {
       await flushBackup(); // garante o backup antes de sair
       await client.invoke(new Api.auth.LogOut()).catch(() => {});
@@ -388,7 +389,7 @@ function ensureFolderPath(pathStr) {
   let parent = null;
   for (const raw of pathStr.split("/").filter(Boolean)) {
     const name = cleanFolderName(raw);
-    let f = db.folders.find((x) => x.name === name && (x.parentId || null) === parent);
+    let f = db.folders.find((x) => x.name === name && (x.parentId || null) === parent && !x.trashedAt);
     if (!f) {
       f = { id: newId(), name, parentId: parent, createdAt: Date.now() };
       db.folders.push(f);
@@ -420,6 +421,9 @@ async function recoverFromTelegram({ useBackup }) {
     }
   }
 
+  // o backup pode ser um pouco antigo: tira da lista o que já foi apagado do Telegram
+  const missing = await dropMissingFiles();
+
   // procura arquivos do InfiniteDrive que ainda não estão na lista
   const known = new Set(db.files.map((f) => f.messageId));
   let added = 0;
@@ -440,14 +444,55 @@ async function recoverFromTelegram({ useBackup }) {
     added++;
   }
 
-  if (restored || added) saveDb();
-  console.log(`↺ Recuperação: backup ${restored ? "restaurado" : "não usado"}, ${added} arquivo(s) encontrado(s) pelas legendas`);
+  if (restored || added || missing) saveDb();
+  console.log(`↺ Recuperação: backup ${restored ? "restaurado" : "não usado"}, ${added} arquivo(s) encontrado(s) pelas legendas${missing ? `, ${missing} já apagado(s) do Telegram` : ""}`);
   return { restored, added, files: db.files.length, folders: db.folders.length };
 }
 
-// No login: se a lista local está vazia (PC novo/formatado), recupera sozinho
+// confere no Telegram quais mensagens ainda existem e tira da lista as que sumiram
+async function dropMissingFiles() {
+  const ids = db.files.map((f) => f.messageId);
+  const alive = new Set();
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100);
+    const msgs = await client.getMessages("me", { ids: chunk });
+    msgs.forEach((m) => m && m.media && alive.add(m.id));
+  }
+  const gone = db.files.filter((f) => !alive.has(f.messageId));
+  if (!gone.length) return 0;
+  db.files = db.files.filter((f) => alive.has(f.messageId));
+  // pastas que ficaram vazias por causa disso também saem
+  const touched = new Set();
+  for (const f of gone) {
+    let id = f.folderId;
+    while (id) {
+      touched.add(id);
+      id = db.folders.find((x) => x.id === id)?.parentId;
+    }
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const folder of db.folders) {
+      if (!touched.has(folder.id)) continue;
+      const hasChild = db.files.some((x) => x.folderId === folder.id) || db.folders.some((x) => x.parentId === folder.id);
+      if (!hasChild) {
+        db.folders = db.folders.filter((x) => x.id !== folder.id);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return gone.length;
+}
+
+// No login: se é uma instalação nova (PC novo/formatado), recupera sozinho.
+// Uma nuvem que a pessoa esvaziou de propósito não conta.
+const FRESH_INSTALL = !fs.existsSync(DB_FILE);
+let autoRecoverDone = false;
 async function autoRecover() {
-  if (db.files.length || db.folders.length) return null;
+  if (!FRESH_INSTALL || autoRecoverDone || db.files.length || db.folders.length) return null;
+  autoRecoverDone = true;
   try {
     return await recoverFromTelegram({ useBackup: true });
   } catch (err) {
@@ -544,74 +589,184 @@ async function deleteMessages(messageIds) {
   }
 }
 
+// ----- Lixeira -----
+// Excluir manda para a lixeira (o arquivo continua no Telegram). Só "Excluir para sempre",
+// "Esvaziar lixeira" ou o prazo de 30 dias apagam a mensagem no Telegram.
+const TRASH_DAYS = 30;
+const TRASH_MS = TRASH_DAYS * 24 * 3600 * 1000;
+const live = (x) => !x.trashedAt;
+
+function liveFolderExists(id) {
+  return db.folders.some((f) => f.id === id && live(f));
+}
+
+// move arquivos e pastas (com tudo dentro) para a lixeira, num "lote" que se restaura junto
+function trashItems({ fileIds = [], folderIds = [] }) {
+  const now = Date.now();
+  let count = 0;
+  const batches = [];
+  const mark = (x, top, batch) => {
+    if (top) batches.push(batch);
+    if (x.trashedAt) return;
+    x.trashedAt = now;
+    x.trashBatch = batch;
+    if (top) x.trashTop = true;
+    count++;
+  };
+  for (const id of folderIds) {
+    const folder = db.folders.find((f) => f.id === id && live(f));
+    if (!folder) continue;
+    const batch = newId();
+    const ids = descendantFolderIds(folder.id);
+    db.folders.filter((f) => ids.includes(f.id)).forEach((f) => mark(f, f.id === folder.id, batch));
+    db.files.filter((f) => ids.includes(f.folderId)).forEach((f) => mark(f, false, batch));
+  }
+  for (const id of fileIds) {
+    const file = db.files.find((f) => f.id === id && live(f));
+    if (file) mark(file, true, newId());
+  }
+  saveDb();
+  return { trashed: count, batches };
+}
+
+function restoreBatches(batches) {
+  const set = new Set(batches);
+  const moved = [];
+  for (const list of [db.folders, db.files]) {
+    for (const x of list) {
+      if (!set.has(x.trashBatch)) continue;
+      if (x.trashTop) {
+        // a pasta de origem não existe mais (ou está na lixeira)? volta para a raiz
+        const parentKey = list === db.files ? "folderId" : "parentId";
+        if (x[parentKey] && !liveFolderExists(x[parentKey]) && !set.has(db.folders.find((f) => f.id === x[parentKey])?.trashBatch)) {
+          x[parentKey] = null;
+          moved.push(x);
+        }
+      }
+      delete x.trashedAt;
+      delete x.trashBatch;
+      delete x.trashTop;
+    }
+  }
+  // atualiza a legenda dos arquivos que mudaram de lugar
+  const movedFolders = new Set(moved.filter((x) => db.folders.includes(x)).flatMap((f) => descendantFolderIds(f.id)));
+  queueCaptions(db.files.filter((f) => moved.includes(f) || movedFolders.has(f.folderId)));
+  saveDb();
+}
+
+async function purgeBatches(batches) {
+  const set = new Set(batches);
+  const files = db.files.filter((f) => set.has(f.trashBatch));
+  await deleteMessages(files.map((f) => f.messageId));
+  files.forEach((f) => removeThumb(f.id));
+  db.files = db.files.filter((f) => !set.has(f.trashBatch));
+  db.folders = db.folders.filter((f) => !set.has(f.trashBatch));
+  saveDb();
+  return files.length;
+}
+
+async function purgeExpired() {
+  if (!client || !me) return;
+  const limit = Date.now() - TRASH_MS;
+  const old = new Set(
+    [...db.files, ...db.folders].filter((x) => x.trashTop && x.trashedAt < limit).map((x) => x.trashBatch)
+  );
+  if (!old.size) return;
+  try {
+    const n = await purgeBatches([...old]);
+    console.log(`🗑️  Lixeira: ${n} arquivo(s) com mais de ${TRASH_DAYS} dias apagado(s) de vez`);
+  } catch (err) {
+    console.error("Limpeza da lixeira falhou:", err.message);
+  }
+}
+setInterval(purgeExpired, 3600 * 1000);
+
 function stats() {
   const byKind = { image: 0, video: 0, audio: 0, doc: 0 };
   const countByKind = { image: 0, video: 0, audio: 0, doc: 0 };
-  for (const f of db.files) {
+  const files = db.files.filter(live);
+  for (const f of files) {
     byKind[kindOf(f)] += f.size;
     countByKind[kindOf(f)]++;
   }
+  const trashed = db.files.filter((f) => !live(f));
   return {
-    count: db.files.length,
-    folders: db.folders.length,
-    totalSize: db.files.reduce((sum, f) => sum + f.size, 0),
+    count: files.length,
+    folders: db.folders.filter(live).length,
+    totalSize: files.reduce((sum, f) => sum + f.size, 0),
     byKind,
     countByKind,
+    trash: {
+      count: [...db.files, ...db.folders].filter((x) => x.trashTop).length,
+      size: trashed.reduce((sum, f) => sum + f.size, 0),
+    },
     backup: { lastAt: config.lastBackupAt || null, pending: !!(backupTimer || backupRunning) },
   };
 }
 
 function withExtras(file) {
-  return { ...file, kind: kindOf(file), location: folderPath(file.folderId) };
+  const extra = { ...file, kind: kindOf(file), location: folderPath(file.folderId) };
+  if (file.trashedAt) extra.expiresAt = file.trashedAt + TRASH_MS;
+  return extra;
 }
 
-// view: folder (padrão) | recent | favorites | image | video | audio | doc
+// view: folder (padrão) | recent | favorites | image | video | audio | doc | trash
 app.get("/api/list", requireAuth, (req, res) => {
   const folderId = req.query.folder && req.query.folder !== "root" ? req.query.folder : null;
   const view = String(req.query.view || "folder");
   const q = String(req.query.q || "").trim().toLowerCase();
+  const liveFolders = db.folders.filter(live);
+  const liveFiles = db.files.filter(live);
 
   let folders = [];
   let files;
-  if (q) {
-    folders = db.folders.filter((f) => f.name.toLowerCase().includes(q));
-    files = db.files.filter((f) => f.name.toLowerCase().includes(q));
+  if (view === "trash") {
+    folders = db.folders.filter((f) => f.trashTop);
+    files = db.files.filter((f) => f.trashTop);
+  } else if (q) {
+    folders = liveFolders.filter((f) => f.name.toLowerCase().includes(q));
+    files = liveFiles.filter((f) => f.name.toLowerCase().includes(q));
   } else if (view === "recent") {
-    files = [...db.files].sort((a, b) => b.createdAt - a.createdAt).slice(0, 60);
+    files = [...liveFiles].sort((a, b) => b.createdAt - a.createdAt).slice(0, 60);
   } else if (view === "favorites") {
-    folders = db.folders.filter((f) => f.favorite);
-    files = db.files.filter((f) => f.favorite);
+    folders = liveFolders.filter((f) => f.favorite);
+    files = liveFiles.filter((f) => f.favorite);
   } else if (["image", "video", "audio", "doc"].includes(view)) {
-    files = db.files.filter((f) => kindOf(f) === view);
+    files = liveFiles.filter((f) => kindOf(f) === view);
   } else {
-    folders = db.folders.filter((f) => f.parentId === folderId);
-    files = db.files.filter((f) => f.folderId === folderId);
+    folders = liveFolders.filter((f) => f.parentId === folderId);
+    files = liveFiles.filter((f) => f.folderId === folderId);
   }
 
   res.json({
     folderId,
     view,
     path: breadcrumbs(folderId),
-    folders: folders.map((f) => ({
-      ...f,
-      items:
-        db.folders.filter((x) => x.parentId === f.id).length +
-        db.files.filter((x) => x.folderId === f.id).length,
-    })),
+    folders: folders.map((f) => {
+      const inside = (x) => (view === "trash" ? x.trashBatch === f.trashBatch : live(x));
+      return {
+        ...f,
+        items:
+          db.folders.filter((x) => x.parentId === f.id && inside(x)).length +
+          db.files.filter((x) => x.folderId === f.id && inside(x)).length,
+        expiresAt: f.trashedAt ? f.trashedAt + TRASH_MS : undefined,
+      };
+    }),
     files: files.map(withExtras),
     stats: stats(),
+    trashDays: TRASH_DAYS,
   });
 });
 
 app.get("/api/folders", requireAuth, (req, res) => {
-  res.json(db.folders.map((f) => ({ id: f.id, name: f.name, parentId: f.parentId })));
+  res.json(db.folders.filter(live).map((f) => ({ id: f.id, name: f.name, parentId: f.parentId })));
 });
 
 app.post("/api/folders", requireAuth, (req, res) => {
   const name = cleanFolderName(req.body.name);
   const parentId = req.body.parentId || null;
   if (!name) return res.status(400).json({ error: "Dê um nome para a pasta" });
-  if (parentId && !db.folders.some((f) => f.id === parentId)) {
+  if (parentId && !liveFolderExists(parentId)) {
     return res.status(404).json({ error: "Pasta não encontrada" });
   }
   const folder = { id: newId(), name, parentId, createdAt: Date.now() };
@@ -622,7 +777,7 @@ app.post("/api/folders", requireAuth, (req, res) => {
 
 // aceita: name, parentId ("root" = raiz), favorite
 app.patch("/api/folders/:id", requireAuth, (req, res) => {
-  const folder = db.folders.find((f) => f.id === req.params.id);
+  const folder = db.folders.find((f) => f.id === req.params.id && live(f));
   if (!folder) return res.status(404).json({ error: "Pasta não encontrada" });
   const before = folderPath(folder.id);
   const name = cleanFolderName(req.body.name);
@@ -630,7 +785,7 @@ app.patch("/api/folders/:id", requireAuth, (req, res) => {
   if (typeof req.body.favorite === "boolean") folder.favorite = req.body.favorite;
   if (req.body.parentId !== undefined) {
     const target = req.body.parentId && req.body.parentId !== "root" ? req.body.parentId : null;
-    if (target && !db.folders.some((f) => f.id === target)) {
+    if (target && !liveFolderExists(target)) {
       return res.status(404).json({ error: "Pasta de destino não encontrada" });
     }
     if (target && descendantFolderIds(folder.id).includes(target)) {
@@ -647,27 +802,15 @@ app.patch("/api/folders/:id", requireAuth, (req, res) => {
   res.json(folder);
 });
 
-app.delete(
-  "/api/folders/:id",
-  requireAuth,
-  wrap(async (req, res) => {
-    if (!db.folders.some((f) => f.id === req.params.id)) {
-      return res.status(404).json({ error: "Pasta não encontrada" });
-    }
-    const ids = new Set(descendantFolderIds(req.params.id));
-    const files = db.files.filter((f) => ids.has(f.folderId));
-    await deleteMessages(files.map((f) => f.messageId));
-    files.forEach((f) => removeThumb(f.id));
-    db.files = db.files.filter((f) => !ids.has(f.folderId));
-    db.folders = db.folders.filter((f) => !ids.has(f.id));
-    saveDb();
-    res.json({ ok: true, deletedFiles: files.length });
-  })
-);
+// excluir = mandar para a lixeira
+app.delete("/api/folders/:id", requireAuth, (req, res) => {
+  if (!liveFolderExists(req.params.id)) return res.status(404).json({ error: "Pasta não encontrada" });
+  res.json({ ok: true, ...trashItems({ folderIds: [req.params.id] }) });
+});
 
 // aceita: name, folderId ("root" = raiz), favorite
 app.patch("/api/files/:id", requireAuth, (req, res) => {
-  const file = db.files.find((f) => f.id === req.params.id);
+  const file = db.files.find((f) => f.id === req.params.id && live(f));
   if (!file) return res.status(404).json({ error: "Arquivo não encontrado" });
   const before = captionFor(file);
   const name = String(req.body.name || "").trim();
@@ -675,7 +818,7 @@ app.patch("/api/files/:id", requireAuth, (req, res) => {
   if (typeof req.body.favorite === "boolean") file.favorite = req.body.favorite;
   if (req.body.folderId !== undefined) {
     const target = req.body.folderId && req.body.folderId !== "root" ? req.body.folderId : null;
-    if (target && !db.folders.some((f) => f.id === target)) {
+    if (target && !liveFolderExists(target)) {
       return res.status(404).json({ error: "Pasta de destino não encontrada" });
     }
     file.folderId = target;
@@ -685,17 +828,35 @@ app.patch("/api/files/:id", requireAuth, (req, res) => {
   res.json(withExtras(file));
 });
 
-app.delete(
-  "/api/files/:id",
+app.delete("/api/files/:id", requireAuth, (req, res) => {
+  if (!db.files.some((f) => f.id === req.params.id && live(f))) {
+    return res.status(404).json({ error: "Arquivo não encontrado" });
+  }
+  res.json({ ok: true, ...trashItems({ fileIds: [req.params.id] }) });
+});
+
+// lixeira: restaurar, apagar de vez e esvaziar. Recebem { batches: [...] }
+app.post("/api/trash/restore", requireAuth, (req, res) => {
+  const batches = Array.isArray(req.body.batches) ? req.body.batches.map(String) : [];
+  restoreBatches(batches);
+  res.json({ ok: true });
+});
+
+app.post(
+  "/api/trash/purge",
   requireAuth,
   wrap(async (req, res) => {
-    const file = db.files.find((f) => f.id === req.params.id);
-    if (!file) return res.status(404).json({ error: "Arquivo não encontrado" });
-    await deleteMessages([file.messageId]);
-    removeThumb(file.id);
-    db.files = db.files.filter((f) => f.id !== file.id);
-    saveDb();
-    res.json({ ok: true });
+    const batches = Array.isArray(req.body.batches) ? req.body.batches.map(String) : [];
+    res.json({ ok: true, deletedFiles: await purgeBatches(batches) });
+  })
+);
+
+app.post(
+  "/api/trash/empty",
+  requireAuth,
+  wrap(async (req, res) => {
+    const all = [...new Set([...db.files, ...db.folders].filter((x) => x.trashBatch).map((x) => x.trashBatch))];
+    res.json({ ok: true, deletedFiles: await purgeBatches(all) });
   })
 );
 
@@ -750,7 +911,7 @@ app.post(
           error: `Arquivo maior que ${me.premium ? "4 GB" : "2 GB"} (limite do Telegram)`,
         });
       }
-      if (folderId && !db.folders.some((f) => f.id === folderId)) {
+      if (folderId && !liveFolderExists(folderId)) {
         return res.status(404).json({ error: "Pasta não encontrada" });
       }
 
@@ -784,6 +945,276 @@ app.post(
     }
   })
 );
+
+// =============================================================
+//  Backup do PC: envia sozinho as pastas da pessoa (Área de Trabalho, Documentos...)
+//  para "Backup do PC/<pasta>" na nuvem. Só arquivos novos ou alterados.
+//  Versões antigas de um arquivo alterado vão para a lixeira (30 dias).
+//  Arquivos apagados do PC continuam na nuvem.
+// =============================================================
+const PCB_FILE = path.join(DATA_DIR, "pcbackup.json");
+const PCB_ROOT = "Backup do PC";
+const PCB_LIBS = [
+  { key: "desktop", label: "Área de Trabalho", icon: "🖥️", special: "Desktop" },
+  { key: "documents", label: "Documentos", icon: "📄", special: "MyDocuments" },
+  { key: "pictures", label: "Imagens", icon: "🖼️", special: "MyPictures" },
+  { key: "music", label: "Músicas", icon: "🎵", special: "MyMusic" },
+  { key: "videos", label: "Vídeos", icon: "🎬", special: "MyVideos" },
+  { key: "downloads", label: "Downloads", icon: "⬇️", special: null },
+];
+const PCB_INTERVALS = [15, 60, 360, 1440]; // minutos
+const SKIP_NAMES = new Set(["desktop.ini", "thumbs.db", ".ds_store", "node_modules", "$recycle.bin", "system volume information"]);
+const SKIP_EXT = /\.(tmp|crdownload|part|partial|download|lnk|url)$/i;
+const MIME = {
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", heic: "image/heic",
+  mp4: "video/mp4", mkv: "video/x-matroska", mov: "video/quicktime", avi: "video/x-msvideo", webm: "video/webm", wmv: "video/x-ms-wmv",
+  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4", flac: "audio/flac", aac: "audio/aac",
+  pdf: "application/pdf", txt: "text/plain", zip: "application/zip",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+const mimeOf = (name) => MIME[path.extname(name).slice(1).toLowerCase()] || "application/octet-stream";
+
+let pcbState = readJson(PCB_FILE, { files: {} }); // { files: { caminho: { size, mtimeMs, fileId } } }
+const savePcbState = () => writeJson(PCB_FILE, pcbState);
+const pcbConfig = () => ({ enabled: false, libraries: [], intervalMin: 60, ...(config.pcBackup || {}) });
+
+const pcb = {
+  running: false,
+  stopRequested: false,
+  phase: "", // "scan" | "upload"
+  current: "",
+  done: 0,
+  total: 0,
+  bytesDone: 0,
+  bytesTotal: 0,
+  currentProgress: 0,
+  lastRunAt: null,
+  lastResult: null, // { uploaded, updated, skipped, failed, finishedAt, stopped }
+  lastError: null,
+};
+
+// descobre onde ficam as pastas no Windows (pode estar no OneDrive, em outro disco...)
+let libPaths = null;
+function resolveLibPaths() {
+  if (libPaths) return libPaths;
+  const home = require("os").homedir();
+  const fallback = { desktop: "Desktop", documents: "Documents", pictures: "Pictures", music: "Music", videos: "Videos", downloads: "Downloads" };
+  libPaths = Object.fromEntries(Object.entries(fallback).map(([k, v]) => [k, path.join(home, v)]));
+  if (process.platform === "win32") {
+    try {
+      const script = [
+        "$o=@{}",
+        ...PCB_LIBS.filter((l) => l.special).map((l) => `$o['${l.key}']=[Environment]::GetFolderPath('${l.special}')`),
+        "$d=(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders' -ErrorAction SilentlyContinue).'{374DE290-123F-4565-9164-39C4925E467B}'",
+        "if($d){$o['downloads']=[Environment]::ExpandEnvironmentVariables($d)}",
+        "$o|ConvertTo-Json -Compress",
+      ].join(";");
+      const out = require("child_process").execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 15000,
+      });
+      for (const [k, v] of Object.entries(JSON.parse(out))) if (v) libPaths[k] = v;
+    } catch (err) {
+      console.error("Não consegui ler as pastas do Windows, usando o padrão:", err.message);
+    }
+  }
+  // para testes: INFINITEDRIVE_LIB_DOWNLOADS=C:\pasta\de\teste
+  for (const l of PCB_LIBS) {
+    const override = process.env[`INFINITEDRIVE_LIB_${l.key.toUpperCase()}`];
+    if (override) libPaths[l.key] = override;
+  }
+  return libPaths;
+}
+
+// lista todos os arquivos de uma pasta (com subpastas), pulando atalhos e arquivos temporários
+async function walk(dir, out = [], rel = "") {
+  let entries;
+  try {
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  } catch {
+    return out; // sem permissão: pula
+  }
+  for (const e of entries) {
+    const lower = e.name.toLowerCase();
+    if (e.isSymbolicLink() || SKIP_NAMES.has(lower) || e.name.startsWith(".") || e.name.startsWith("~$")) continue;
+    const full = path.join(dir, e.name);
+    const relPath = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) await walk(full, out, relPath);
+    else if (e.isFile() && !SKIP_EXT.test(e.name)) {
+      try {
+        const st = await fs.promises.stat(full);
+        out.push({ full, rel: relPath, name: e.name, size: st.size, mtimeMs: Math.floor(st.mtimeMs) });
+      } catch {}
+    }
+  }
+  return out;
+}
+
+const sizeLimit = () => ((me && me.premium ? 4000 : 2000) * 1024 * 1024);
+
+// o que ainda falta enviar (novo ou alterado)
+async function pcbPending(libKeys) {
+  const paths = resolveLibPaths();
+  const list = [];
+  let tooBig = 0;
+  let total = 0;
+  for (const key of libKeys) {
+    const lib = PCB_LIBS.find((l) => l.key === key);
+    if (!lib || !paths[key] || !fs.existsSync(paths[key])) continue;
+    for (const f of await walk(paths[key])) {
+      if (f.size === 0) continue;
+      total++;
+      if (f.size > sizeLimit()) {
+        tooBig++;
+        continue;
+      }
+      const prev = pcbState.files[f.full];
+      if (prev && prev.size === f.size && prev.mtimeMs === f.mtimeMs) continue;
+      list.push({ ...f, lib, prev });
+    }
+  }
+  return { list, tooBig, total };
+}
+
+async function runPcBackup(reason = "auto") {
+  const cfg = pcbConfig();
+  if (pcb.running || !client || !me || !cfg.libraries.length) return;
+  Object.assign(pcb, { running: true, stopRequested: false, phase: "scan", current: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0, currentProgress: 0, lastError: null });
+  pcb.lastRunAt = Date.now();
+  const result = { uploaded: 0, updated: 0, skipped: 0, failed: 0, stopped: false };
+  try {
+    const { list, tooBig } = await pcbPending(cfg.libraries);
+    result.skipped = tooBig;
+    pcb.phase = "upload";
+    pcb.total = list.length;
+    pcb.bytesTotal = list.reduce((s, f) => s + f.size, 0);
+    if (list.length) console.log(`💻 Backup do PC (${reason}): ${list.length} arquivo(s) para enviar`);
+    for (const f of list) {
+      if (pcb.stopRequested || !client) {
+        result.stopped = true;
+        break;
+      }
+      pcb.current = `${f.lib.label}/${f.rel}`;
+      pcb.currentProgress = 0;
+      try {
+        // confere de novo: o arquivo pode ter sumido ou mudado durante o backup
+        const st = await fs.promises.stat(f.full);
+        const dirRel = path.posix.dirname(f.rel);
+        const folderId = ensureFolderPath(`${PCB_ROOT}/${f.lib.label}${dirRel === "." ? "" : `/${dirRel}`}`);
+        const msg = await client.sendFile("me", {
+          file: new CustomFile(f.name, st.size, f.full),
+          caption: captionFor({ folderId, name: f.name }),
+          forceDocument: true,
+          workers: 4,
+          progressCallback: (p) => {
+            pcb.currentProgress = Math.min(1, p > 1 ? p / st.size : p);
+          },
+        });
+        const record = { id: newId(), name: f.name, size: st.size, mime: mimeOf(f.name), folderId, messageId: msg.id, createdAt: Date.now(), pcBackup: true };
+        db.files.push(record);
+        // versão antiga vai para a lixeira (dá para restaurar por 30 dias)
+        if (f.prev && f.prev.fileId && db.files.some((x) => x.id === f.prev.fileId && !x.trashedAt)) {
+          trashItems({ fileIds: [f.prev.fileId] });
+          result.updated++;
+        } else {
+          result.uploaded++;
+        }
+        saveDb();
+        pcbState.files[f.full] = { size: st.size, mtimeMs: Math.floor(st.mtimeMs), fileId: record.id };
+        savePcbState();
+      } catch (err) {
+        if (err.code === "ENOENT") continue; // apagado durante o backup
+        result.failed++;
+        pcb.lastError = `${f.name}: ${err.message}`;
+        console.error("Backup do PC falhou em", f.full, "-", err.message);
+        if (/FLOOD|AUTH_KEY|SESSION/i.test(err.message)) break;
+      }
+      pcb.done++;
+      pcb.bytesDone += f.size;
+    }
+  } catch (err) {
+    pcb.lastError = err.message;
+  } finally {
+    pcb.running = false;
+    pcb.phase = "";
+    pcb.current = "";
+    pcb.lastResult = { ...result, finishedAt: Date.now() };
+    config.pcBackup = { ...pcbConfig(), lastRunAt: pcb.lastRunAt };
+    saveConfig();
+    if (result.uploaded || result.updated) {
+      console.log(`💻 Backup do PC: ${result.uploaded} novo(s), ${result.updated} atualizado(s)${result.failed ? `, ${result.failed} com erro` : ""}`);
+    }
+  }
+}
+
+// confere a cada minuto se já está na hora
+setInterval(() => {
+  const cfg = pcbConfig();
+  if (!cfg.enabled || pcb.running) return;
+  const last = cfg.lastRunAt || 0;
+  if (Date.now() - last >= cfg.intervalMin * 60 * 1000) runPcBackup("agendado");
+}, 60 * 1000);
+
+app.get("/api/pcbackup", requireAuth, (req, res) => {
+  const cfg = pcbConfig();
+  const paths = resolveLibPaths();
+  res.json({
+    enabled: cfg.enabled,
+    intervalMin: cfg.intervalMin,
+    intervals: PCB_INTERVALS,
+    lastRunAt: cfg.lastRunAt || null,
+    root: PCB_ROOT,
+    rootFolderId: db.folders.find((f) => f.name === PCB_ROOT && !f.parentId && !f.trashedAt)?.id || null,
+    libraries: PCB_LIBS.map((l) => ({
+      key: l.key,
+      label: l.label,
+      icon: l.icon,
+      path: paths[l.key],
+      exists: !!paths[l.key] && fs.existsSync(paths[l.key]),
+      selected: cfg.libraries.includes(l.key),
+    })),
+    status: { ...pcb, stopRequested: undefined },
+  });
+});
+
+// quanto falta enviar de cada pasta (pode demorar um pouco em pastas grandes)
+app.get(
+  "/api/pcbackup/estimate",
+  requireAuth,
+  wrap(async (req, res) => {
+    const out = {};
+    for (const l of PCB_LIBS) {
+      const { list, tooBig, total } = await pcbPending([l.key]);
+      out[l.key] = { count: list.length, size: list.reduce((s, f) => s + f.size, 0), tooBig, total };
+    }
+    res.json(out);
+  })
+);
+
+app.post("/api/pcbackup", requireAuth, (req, res) => {
+  const cfg = pcbConfig();
+  if (Array.isArray(req.body.libraries)) cfg.libraries = req.body.libraries.filter((k) => PCB_LIBS.some((l) => l.key === k));
+  if (typeof req.body.enabled === "boolean") cfg.enabled = req.body.enabled;
+  if (PCB_INTERVALS.includes(Number(req.body.intervalMin))) cfg.intervalMin = Number(req.body.intervalMin);
+  config.pcBackup = cfg;
+  saveConfig();
+  if (cfg.enabled && req.body.enabled === true) runPcBackup("ativado");
+  res.json({ ok: true });
+});
+
+app.post("/api/pcbackup/run", requireAuth, (req, res) => {
+  if (!pcbConfig().libraries.length) return res.status(400).json({ error: "Marque pelo menos uma pasta" });
+  runPcBackup("manual");
+  res.json({ ok: true });
+});
+
+app.post("/api/pcbackup/stop", requireAuth, (req, res) => {
+  pcb.stopRequested = true;
+  res.json({ ok: true });
+});
 
 // ----- Download / streaming (com suporte a Range p/ vídeos) -----
 app.get(
@@ -919,6 +1350,7 @@ function portInUse() {
   }
   console.log("☁️  Iniciando o InfiniteDrive...");
   await restoreSession();
+  purgeExpired(); // apaga de vez o que está na lixeira há mais de 30 dias
   app.listen(PORT, HOST, () => {
     console.log("\n☁️  InfiniteDrive rodando!");
     console.log(`   Abra no navegador: ${URL_LOCAL}`);
