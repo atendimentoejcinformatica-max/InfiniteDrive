@@ -114,7 +114,23 @@ function watchExternal(port) {
   }, 5000);
 }
 
+// Na primeira vez que o app abre, já liga o "Iniciar com o Windows"
+// (o Backup do PC só roda com o app aberto). Fica gravado que isso já foi
+// feito, então se a pessoa desmarcar no menu, o app respeita e não liga de novo.
+function enableStartupOnFirstRun() {
+  if (!app.isPackaged) return;
+  const fs = require("fs");
+  const flag = path.join(app.getPath("userData"), "inicio-automatico-configurado");
+  if (fs.existsSync(flag)) return;
+  try {
+    app.setLoginItemSettings({ openAtLogin: true, args: ["--hidden"] });
+    fs.mkdirSync(path.dirname(flag), { recursive: true });
+    fs.writeFileSync(flag, new Date().toISOString());
+  } catch {}
+}
+
 async function start() {
+  enableStartupOnFirstRun();
   createTray();
   try {
     let port = Number(process.env.INFINITEDRIVE_APP_PORT) || 3000; // a variável é só para testes
