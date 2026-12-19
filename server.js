@@ -1470,6 +1470,7 @@ if (IS_APP) {
     return URL_LOCAL;
   })();
   module.exports.shutdown = shutdown;
+  module.exports.isBusy = () => pcb.running || jobs.size > 0; // backup ou envio em andamento
   module.exports.dataDir = DATA_DIR;
 } else (async function start() {
   process.title = "InfiniteDrive";

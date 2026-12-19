@@ -45,7 +45,13 @@ async function api(url, options = {}) {
     opts.body = JSON.stringify(opts.body);
     opts.headers["Content-Type"] = "application/json";
   }
-  const res = await fetch(url, opts);
+  let res;
+  try {
+    res = await fetch(url, opts);
+  } catch {
+    // o servidor do InfiniteDrive não respondeu (fechou ou está reiniciando)
+    throw new Error("Sem conexão com o InfiniteDrive. Aguarde alguns segundos e tente de novo; se continuar, feche e abra o InfiniteDrive.");
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Erro ${res.status}`);
   return data;

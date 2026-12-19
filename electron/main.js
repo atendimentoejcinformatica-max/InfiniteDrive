@@ -22,7 +22,7 @@ let quitting = false;
 app.setAppUserModelId("com.infinitedrive.app");
 // os dados do InfiniteDrive ficam em %APPDATA%\InfiniteDrive (os mesmos do InfiniteDrive.exe);
 // os arquivos internos da janela ficam separados, em ...\InfiniteDrive\app
-const DATA_DIR = path.join(app.getPath("appData"), "InfiniteDrive");
+const DATA_DIR = process.env.INFINITEDRIVE_TEST_DATA || path.join(app.getPath("appData"), "InfiniteDrive"); // a variável é só para testes
 app.setPath("userData", path.join(DATA_DIR, "app"));
 
 if (!app.requestSingleInstanceLock()) {
@@ -61,6 +61,59 @@ function isInfiniteDrive(port) {
   });
 }
 
+// roda o servidor do InfiniteDrive dentro deste app
+async function startOwnServer(port) {
+  process.env.INFINITEDRIVE_APP = "1";
+  process.env.INFINITEDRIVE_DATA_DIR = DATA_DIR;
+  process.env.INFINITEDRIVE_PUBLIC_DIR = path.join(ROOT, "public");
+  process.env.PORT = String(port);
+  // no instalador vai o servidor empacotado (com as chaves); no desenvolvimento, o server.js
+  const fs = require("fs");
+  const bundled = path.join(ROOT, "build", "app-server.js");
+  server = require(fs.existsSync(bundled) ? bundled : path.join(ROOT, "server.js"));
+  keepAwakeWhileBusy();
+  return server.ready;
+}
+
+// enquanto o Backup do PC ou um envio estiver rodando, o PC não entra em suspensão
+// (a tela pode apagar normalmente)
+function keepAwakeWhileBusy() {
+  const { powerSaveBlocker } = require("electron");
+  let blocker = null;
+  setInterval(() => {
+    const busy = server && server.isBusy && server.isBusy();
+    if (busy && blocker === null) blocker = powerSaveBlocker.start("prevent-app-suspension");
+    else if (!busy && blocker !== null) {
+      powerSaveBlocker.stop(blocker);
+      blocker = null;
+    }
+    if (tray) tray.setToolTip(busy ? "InfiniteDrive · enviando arquivos..." : "InfiniteDrive");
+  }, 15000);
+}
+
+// Usando um InfiniteDrive aberto por fora (o .exe portátil)? Se ele fechar,
+// este app assume com o próprio servidor, sem a pessoa ver erro.
+function watchExternal(port) {
+  let misses = 0;
+  const timer = setInterval(async () => {
+    if (await isInfiniteDrive(port)) {
+      misses = 0;
+      return;
+    }
+    if (++misses < 2) return;
+    clearInterval(timer);
+    try {
+      let p = port;
+      if (!(await portFree(p))) for (p = 3001; p < 3050 && !(await portFree(p)); p++);
+      url = await startOwnServer(p);
+      if (win) win.loadURL(url);
+    } catch (err) {
+      const { dialog } = require("electron");
+      dialog.showErrorBox("InfiniteDrive", `O InfiniteDrive parou e não deu para reabrir:\n\n${err.message}`);
+    }
+  }, 5000);
+}
+
 async function start() {
   createTray();
   try {
@@ -68,21 +121,12 @@ async function start() {
     if (!(await portFree(port))) {
       if (await isInfiniteDrive(port)) {
         url = `http://127.0.0.1:${port}`; // usa o que já está aberto
+        watchExternal(port);
       } else {
         for (port = 3001; port < 3050 && !(await portFree(port)); port++);
       }
     }
-    if (!url) {
-      process.env.INFINITEDRIVE_APP = "1";
-      process.env.INFINITEDRIVE_DATA_DIR = DATA_DIR;
-      process.env.INFINITEDRIVE_PUBLIC_DIR = path.join(ROOT, "public");
-      process.env.PORT = String(port);
-      // no instalador vai o servidor empacotado (com as chaves); no desenvolvimento, o server.js
-      const fs = require("fs");
-      const bundled = path.join(ROOT, "build", "app-server.js");
-      server = require(fs.existsSync(bundled) ? bundled : path.join(ROOT, "server.js"));
-      url = await server.ready;
-    }
+    if (!url) url = await startOwnServer(port);
   } catch (err) {
     const { dialog } = require("electron");
     dialog.showErrorBox("InfiniteDrive", `Não foi possível iniciar o InfiniteDrive:\n\n${err.message}`);
