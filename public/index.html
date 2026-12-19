@@ -32,8 +32,9 @@
       <form id="step-phone" class="step">
         <p id="easy-hint" class="hidden">Entre com o número do seu Telegram. Vamos mandar um código no app.</p>
         <label>Telefone (com DDI)
-          <input name="phone" type="tel" placeholder="+5511999999999" required />
+          <input name="phone" type="tel" placeholder="+55 11 99999-9999" required />
         </label>
+        <p class="hint">Com o código do país: <b>+55</b>, depois o DDD e o número.</p>
         <details id="api-box" class="api-box">
           <summary>Usar minhas próprias chaves de API <small>(opcional)</small></summary>
           <div class="api-fields">
@@ -50,11 +51,12 @@
       </form>
 
       <form id="step-code" class="step hidden">
-        <p>Digite o código que chegou no seu app do Telegram.</p>
+        <p id="code-where">Digite o código que chegou no seu app do Telegram.</p>
         <label>Código
           <input name="code" class="code-input" inputmode="numeric" autocomplete="one-time-code" placeholder="• • • • •" required />
         </label>
         <button class="btn primary" type="submit">Entrar</button>
+        <button class="btn ghost" type="button" id="resend-code">Não chegou? Reenviar código</button>
         <button class="btn ghost" type="button" data-back>← Voltar</button>
       </form>
 

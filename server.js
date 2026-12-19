@@ -174,7 +174,12 @@ app.post(
   wrap(async (req, res) => {
     const apiId = String(req.body.apiId || config.apiId || DEFAULT_API_ID).trim();
     const apiHash = String(req.body.apiHash || config.apiHash || DEFAULT_API_HASH).trim();
-    const phone = String(req.body.phone || "").replace(/[^\d+]/g, "");
+    let phone = String(req.body.phone || "").replace(/[^\d+]/g, "");
+    // Sem código do país? Se parece um número brasileiro (DDD + 8 ou 9 dígitos), coloca o +55
+    if (!phone.startsWith("+")) {
+      const digits = phone.replace(/^0+/, "");
+      phone = /^\d{10,11}$/.test(digits) ? `+55${digits}` : `+${digits}`;
+    }
     if (!apiId || !apiHash || !phone) {
       return res.status(400).json({ error: "Preencha API ID, API Hash e telefone" });
     }
@@ -193,7 +198,46 @@ app.post(
     config.apiHash = apiHash;
     saveConfig();
     pendingLogin = { client: c, phone, phoneCodeHash: result.phoneCodeHash };
-    res.json({ ok: true, viaApp: result.type instanceof Api.auth.SentCodeTypeApp });
+    const info = describeSentCode(result);
+    info.where = `Número: ${phone}. ${info.where}`;
+    res.json({ ok: true, ...info });
+  })
+);
+
+// Diz ao usuário por onde o Telegram mandou o código
+function describeSentCode(result) {
+  const t = result.type || {};
+  const kind = t.className || "";
+  const len = t.length ? ` de ${t.length} dígitos` : "";
+  let where;
+  if (kind === "auth.SentCodeTypeApp") {
+    where = `Mandamos um código${len} pelo app do Telegram: abra o Telegram no celular (ou em outro aparelho onde você já entra) e veja a conversa "Telegram", com o selo azul.`;
+  } else if (kind === "auth.SentCodeTypeSms" || kind === "auth.SentCodeTypeSmsWord" || kind === "auth.SentCodeTypeSmsPhrase") {
+    where = `Mandamos um código${len} por SMS.`;
+  } else if (kind === "auth.SentCodeTypeEmailCode") {
+    where = `Mandamos um código${len} para o seu e-mail de login do Telegram (${t.emailPattern || "veja sua caixa de entrada e o spam"}).`;
+  } else if (kind === "auth.SentCodeTypeCall" || kind === "auth.SentCodeTypeFlashCall" || kind === "auth.SentCodeTypeMissedCall") {
+    where = "O Telegram vai ligar para o seu número para passar o código.";
+  } else if (kind === "auth.SentCodeTypeFragmentSms") {
+    where = "Esse número é do Fragment: o código chega pelo site fragment.com.";
+  } else if (kind === "auth.SentCodeTypeSetUpEmailRequired") {
+    where = "O Telegram está pedindo para configurar um e-mail de login. Abra o app do Telegram no celular e siga as instruções.";
+  } else {
+    where = "Digite o código que o Telegram enviou para você.";
+  }
+  const next = result.nextType ? result.nextType.className : "";
+  return { where, codeType: kind, canResend: !!next, timeout: result.timeout || 0 };
+}
+
+app.post(
+  "/api/login/resend",
+  wrap(async (req, res) => {
+    if (!pendingLogin) return res.status(400).json({ error: "Comece o login novamente" });
+    const result = await pendingLogin.client.invoke(
+      new Api.auth.ResendCode({ phoneNumber: pendingLogin.phone, phoneCodeHash: pendingLogin.phoneCodeHash })
+    );
+    pendingLogin.phoneCodeHash = result.phoneCodeHash;
+    res.json({ ok: true, ...describeSentCode(result) });
   })
 );
 
@@ -832,6 +876,9 @@ app.use((err, req, res, next) => {
     PHONE_CODE_EXPIRED: "O código expirou, peça outro",
     PASSWORD_HASH_INVALID: "Senha de verificação em duas etapas incorreta",
     API_ID_INVALID: "API ID ou API Hash inválidos",
+    SEND_CODE_UNAVAILABLE: "O Telegram não deixa reenviar agora. Espere alguns minutos e clique em Voltar para pedir um código novo",
+    PHONE_NUMBER_FLOOD: "Muitos pedidos de código para este número. Espere algumas horas e tente de novo",
+    PHONE_CODE_EMPTY: "Digite o código",
     FLOOD: "Muitas tentativas. Espere um pouco e tente de novo",
   };
   const code = err.errorMessage || "";

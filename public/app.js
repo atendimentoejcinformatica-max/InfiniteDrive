@@ -225,7 +225,30 @@ function bindLoginForm(id, url, onSuccess) {
   });
 }
 
-bindLoginForm("#step-phone", "/api/login/start", () => showStep("#step-code"));
+function showCodeInfo(data) {
+  $("#code-where").textContent = data.where || "Digite o código que o Telegram enviou para você.";
+  $("#resend-code").classList.toggle("hidden", data.canResend === false);
+}
+
+bindLoginForm("#step-phone", "/api/login/start", (data) => {
+  showStep("#step-code");
+  showCodeInfo(data);
+});
+
+$("#resend-code").addEventListener("click", async () => {
+  const btn = $("#resend-code");
+  btn.disabled = true;
+  $("#login-error").textContent = "";
+  try {
+    const data = await api("/api/login/resend", { method: "POST" });
+    showCodeInfo(data);
+    toast("Código reenviado 📨");
+  } catch (err) {
+    $("#login-error").textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
 bindLoginForm("#step-code", "/api/login/code", (data) => {
   if (data.needPassword) showStep("#step-password");
   else {
