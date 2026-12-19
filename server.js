@@ -311,8 +311,10 @@ const BACKUP_DELAY = 5000;
 let backupTimer = null;
 let backupRunning = null;
 
-function captionFor(file) {
-  return `☁️ InfiniteDrive\n📁 ${folderPath(file.folderId)}\n📄 ${file.name}`;
+// part: índice da parte (0, 1, 2...) quando o arquivo foi dividido
+function captionFor(file, part) {
+  const base = `☁️ InfiniteDrive\n📁 ${folderPath(file.folderId)}\n📄 ${file.name}`;
+  return file.parts && part != null ? `${base}\n🧩 Parte ${part + 1}/${file.parts.length}` : base;
 }
 
 function parseCaption(text) {
@@ -320,7 +322,99 @@ function parseCaption(text) {
   const name = /📄 (.+)/.exec(text);
   if (!name) return null;
   const folder = /📁 (.*)/.exec(text);
-  return { path: folder ? folder[1].trim() : "/", name: name[1].trim() };
+  const part = /🧩 Parte (\d+)\/(\d+)/.exec(text);
+  return {
+    path: folder ? folder[1].trim() : "/",
+    name: name[1].trim(),
+    part: part ? Number(part[1]) - 1 : null,
+    total: part ? Number(part[2]) : null,
+  };
+}
+
+// todas as mensagens de um arquivo (mais de uma quando ele foi dividido em partes)
+const msgIdsOf = (f) => (f.parts ? f.parts.map((p) => p.messageId) : [f.messageId]);
+
+// =============================================================
+//  Arquivos grandes: o Telegram aceita até 2 GB por arquivo. Acima disso,
+//  o InfiniteDrive envia em partes (sem copiar o arquivo) e junta no download.
+// =============================================================
+const PART_BYTES = Number(process.env.INFINITEDRIVE_PART_BYTES) || 1990 * 1024 * 1024;
+const UPLOAD_CHUNK = 512 * 1024;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// envia um pedaço [offset, offset+length) do arquivo direto do disco
+async function uploadRange(filePath, offset, length, name, onProgress) {
+  const { readBigIntFromBuffer, generateRandomBytes } = require("telegram/Helpers");
+  const fileId = readBigIntFromBuffer(generateRandomBytes(8), true, true);
+  const total = Math.ceil(length / UPLOAD_CHUNK);
+  const fh = await fs.promises.open(filePath, "r");
+  let next = 0;
+  let done = 0;
+  try {
+    const worker = async () => {
+      while (next < total) {
+        const i = next++;
+        const len = Math.min(UPLOAD_CHUNK, length - i * UPLOAD_CHUNK);
+        const bytes = Buffer.alloc(len);
+        await fh.read(bytes, 0, len, offset + i * UPLOAD_CHUNK);
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await client.invoke(new Api.upload.SaveBigFilePart({ fileId, filePart: i, fileTotalParts: total, bytes }));
+            break;
+          } catch (err) {
+            if (err.seconds) await sleep(err.seconds * 1000);
+            else if (attempt < 3) await sleep(1000);
+            else throw err;
+          }
+        }
+        onProgress(++done / total);
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+  } finally {
+    await fh.close();
+  }
+  return new Api.InputFileBig({ id: fileId, parts: total, name });
+}
+
+// envia um arquivo do disco; devolve { messageId, parts? }
+async function sendToTelegram({ filePath, size, name, folderId, onProgress = () => {} }) {
+  if (size <= PART_BYTES) {
+    const msg = await client.sendFile("me", {
+      file: new CustomFile(name, size, filePath),
+      caption: captionFor({ folderId, name }),
+      forceDocument: true,
+      workers: 4,
+      progressCallback: (p) => onProgress(Math.min(1, p > 1 ? p / size : p)),
+    });
+    return { messageId: msg.id };
+  }
+  // partes do mesmo tamanho (múltiplo de 512 KB)
+  const count = Math.ceil(size / PART_BYTES);
+  const pieceSize = Math.ceil(size / count / UPLOAD_CHUNK) * UPLOAD_CHUNK;
+  const fake = { folderId, name, parts: new Array(count) };
+  const parts = [];
+  try {
+    for (let i = 0; i < count; i++) {
+      const offset = i * pieceSize;
+      const length = Math.min(pieceSize, size - offset);
+      const partName = `${name}.${String(i + 1).padStart(3, "0")}`;
+      const input = await uploadRange(filePath, offset, length, partName, (p) => onProgress((offset + p * length) / size));
+      const msg = await client.sendFile("me", {
+        file: input,
+        caption: captionFor(fake, i),
+        forceDocument: true,
+        fileSize: length,
+        attributes: [new Api.DocumentAttributeFilename({ fileName: partName })],
+      });
+      parts.push({ messageId: msg.id, size: length });
+    }
+  } catch (err) {
+    // não deixa partes soltas no Telegram
+    await deleteMessages(parts.map((p) => p.messageId)).catch(() => {});
+    throw err;
+  }
+  return { messageId: parts[0].messageId, parts };
 }
 
 const cleanFolderName = (name) => String(name || "").replace(/[\/\\]/g, "-").trim();
@@ -425,12 +519,19 @@ async function recoverFromTelegram({ useBackup }) {
   const missing = await dropMissingFiles();
 
   // procura arquivos do InfiniteDrive que ainda não estão na lista
-  const known = new Set(db.files.map((f) => f.messageId));
+  const known = new Set(db.files.flatMap(msgIdsOf));
   let added = 0;
+  const groups = new Map(); // arquivos divididos em partes: junta as partes
   for await (const msg of client.iterMessages("me", { search: "InfiniteDrive" })) {
     if (known.has(msg.id) || !msg.media || !msg.file) continue;
     const info = parseCaption(msg.message);
     if (!info) continue;
+    if (info.total) {
+      const key = `${info.path}\n${info.name}\n${info.total}`;
+      if (!groups.has(key)) groups.set(key, { info, parts: [], date: msg.date });
+      groups.get(key).parts[info.part] = { messageId: msg.id, size: Number(String(msg.file.size || 0)) };
+      continue;
+    }
     db.files.push({
       id: newId(),
       name: info.name,
@@ -443,6 +544,20 @@ async function recoverFromTelegram({ useBackup }) {
     known.add(msg.id);
     added++;
   }
+  for (const { info, parts, date } of groups.values()) {
+    if (parts.length !== info.total || parts.some((p) => !p)) continue; // falta parte: não dá para montar
+    db.files.push({
+      id: newId(),
+      name: info.name,
+      size: parts.reduce((s, p) => s + p.size, 0),
+      mime: mimeOf(info.name),
+      folderId: ensureFolderPath(info.path),
+      messageId: parts[0].messageId,
+      parts,
+      createdAt: (date || Date.now() / 1000) * 1000,
+    });
+    added++;
+  }
 
   if (restored || added || missing) saveDb();
   console.log(`↺ Recuperação: backup ${restored ? "restaurado" : "não usado"}, ${added} arquivo(s) encontrado(s) pelas legendas${missing ? `, ${missing} já apagado(s) do Telegram` : ""}`);
@@ -451,16 +566,17 @@ async function recoverFromTelegram({ useBackup }) {
 
 // confere no Telegram quais mensagens ainda existem e tira da lista as que sumiram
 async function dropMissingFiles() {
-  const ids = db.files.map((f) => f.messageId);
+  const ids = db.files.flatMap(msgIdsOf);
   const alive = new Set();
   for (let i = 0; i < ids.length; i += 100) {
     const chunk = ids.slice(i, i + 100);
     const msgs = await client.getMessages("me", { ids: chunk });
     msgs.forEach((m) => m && m.media && alive.add(m.id));
   }
-  const gone = db.files.filter((f) => !alive.has(f.messageId));
+  const ok = (f) => msgIdsOf(f).every((id) => alive.has(id));
+  const gone = db.files.filter((f) => !ok(f));
   if (!gone.length) return 0;
-  db.files = db.files.filter((f) => alive.has(f.messageId));
+  db.files = db.files.filter(ok);
   // pastas que ficaram vazias por causa disso também saem
   const touched = new Set();
   for (const f of gone) {
@@ -514,14 +630,17 @@ async function runCaptionQueue() {
   while (captionQueue.length && client) {
     const file = db.files.find((f) => f.id === captionQueue.shift());
     if (!file) continue;
-    try {
-      await client.editMessage("me", { message: file.messageId, text: captionFor(file) });
-    } catch (err) {
-      if (!String(err.errorMessage || err.message).includes("NOT_MODIFIED")) {
-        console.error(`Legenda de "${file.name}" não atualizada:`, err.message);
+    const ids = msgIdsOf(file);
+    for (let i = 0; i < ids.length; i++) {
+      try {
+        await client.editMessage("me", { message: ids[i], text: captionFor(file, file.parts ? i : undefined) });
+      } catch (err) {
+        if (!String(err.errorMessage || err.message).includes("NOT_MODIFIED")) {
+          console.error(`Legenda de "${file.name}" não atualizada:`, err.message);
+        }
       }
+      await new Promise((r) => setTimeout(r, 300));
     }
-    await new Promise((r) => setTimeout(r, 300));
   }
   captionBusy = false;
 }
@@ -657,7 +776,7 @@ function restoreBatches(batches) {
 async function purgeBatches(batches) {
   const set = new Set(batches);
   const files = db.files.filter((f) => set.has(f.trashBatch));
-  await deleteMessages(files.map((f) => f.messageId));
+  await deleteMessages(files.flatMap(msgIdsOf));
   files.forEach((f) => removeThumb(f.id));
   db.files = db.files.filter((f) => !set.has(f.trashBatch));
   db.folders = db.folders.filter((f) => !set.has(f.trashBatch));
@@ -887,7 +1006,7 @@ app.post(
 
 // ----- Upload: navegador -> PC -> Telegram -----
 const jobs = new Map(); // progresso do envio ao Telegram
-const upload = multer({ dest: TMP_DIR, limits: { fileSize: 4000 * 1024 * 1024 } });
+const upload = multer({ dest: TMP_DIR });
 
 app.get("/api/jobs/:id", requireAuth, (req, res) => {
   res.json(jobs.get(req.params.id) || { progress: 0 });
@@ -905,26 +1024,17 @@ app.post(
       const name = String(req.query.name || req.file.originalname || "arquivo");
       const folderId = req.query.folder && req.query.folder !== "root" ? req.query.folder : null;
       const size = req.file.size;
-      const limit = (me.premium ? 4000 : 2000) * 1024 * 1024;
-      if (size > limit) {
-        return res.status(400).json({
-          error: `Arquivo maior que ${me.premium ? "4 GB" : "2 GB"} (limite do Telegram)`,
-        });
-      }
       if (folderId && !liveFolderExists(folderId)) {
         return res.status(404).json({ error: "Pasta não encontrada" });
       }
 
       jobs.set(jobId, { progress: 0 });
-      const msg = await client.sendFile("me", {
-        file: new CustomFile(name, size, tmpPath),
-        caption: captionFor({ folderId, name }),
-        forceDocument: true,
-        workers: 4,
-        progressCallback: (p) => {
-          const fraction = p > 1 ? p / size : p;
-          jobs.set(jobId, { progress: Math.min(1, fraction) });
-        },
+      const sent = await sendToTelegram({
+        filePath: tmpPath,
+        size,
+        name,
+        folderId,
+        onProgress: (p) => jobs.set(jobId, { progress: p }),
       });
 
       const record = {
@@ -933,7 +1043,7 @@ app.post(
         size,
         mime: req.file.mimetype || "application/octet-stream",
         folderId,
-        messageId: msg.id,
+        ...sent,
         createdAt: Date.now(),
       };
       db.files.push(record);
@@ -1053,7 +1163,6 @@ async function walk(dir, out = [], rel = "") {
   return out;
 }
 
-const sizeLimit = () => ((me && me.premium ? 4000 : 2000) * 1024 * 1024);
 
 // o que ainda falta enviar (novo ou alterado)
 async function pcbPending(libKeys) {
@@ -1067,10 +1176,6 @@ async function pcbPending(libKeys) {
     for (const f of await walk(paths[key])) {
       if (f.size === 0) continue;
       total++;
-      if (f.size > sizeLimit()) {
-        tooBig++;
-        continue;
-      }
       const prev = pcbState.files[f.full];
       if (prev && prev.size === f.size && prev.mtimeMs === f.mtimeMs) continue;
       list.push({ ...f, lib, prev });
@@ -1104,16 +1209,14 @@ async function runPcBackup(reason = "auto") {
         const st = await fs.promises.stat(f.full);
         const dirRel = path.posix.dirname(f.rel);
         const folderId = ensureFolderPath(`${PCB_ROOT}/${f.lib.label}${dirRel === "." ? "" : `/${dirRel}`}`);
-        const msg = await client.sendFile("me", {
-          file: new CustomFile(f.name, st.size, f.full),
-          caption: captionFor({ folderId, name: f.name }),
-          forceDocument: true,
-          workers: 4,
-          progressCallback: (p) => {
-            pcb.currentProgress = Math.min(1, p > 1 ? p / st.size : p);
-          },
+        const sent = await sendToTelegram({
+          filePath: f.full,
+          size: st.size,
+          name: f.name,
+          folderId,
+          onProgress: (p) => (pcb.currentProgress = p),
         });
-        const record = { id: newId(), name: f.name, size: st.size, mime: mimeOf(f.name), folderId, messageId: msg.id, createdAt: Date.now(), pcBackup: true };
+        const record = { id: newId(), name: f.name, size: st.size, mime: mimeOf(f.name), folderId, ...sent, createdAt: Date.now(), pcBackup: true };
         db.files.push(record);
         // versão antiga vai para a lixeira (dá para restaurar por 30 dias)
         if (f.prev && f.prev.fileId && db.files.some((x) => x.id === f.prev.fileId && !x.trashedAt)) {
@@ -1224,11 +1327,12 @@ app.get(
     const file = db.files.find((f) => f.id === req.params.id);
     if (!file) return res.status(404).json({ error: "Arquivo não encontrado" });
 
-    const [msg] = await client.getMessages("me", { ids: [file.messageId] });
-    if (!msg || !msg.media) {
+    // arquivo dividido em partes: cada parte é uma mensagem
+    const pieces = file.parts || [{ messageId: file.messageId, size: file.size }];
+    const msgs = await client.getMessages("me", { ids: pieces.map((p) => p.messageId) });
+    if (msgs.length !== pieces.length || msgs.some((m) => !m || !m.media)) {
       return res.status(410).json({ error: "A mensagem foi apagada no Telegram" });
     }
-
     const size = file.size;
     let start = 0;
     let end = size - 1;
@@ -1263,33 +1367,43 @@ app.get(
       if (!res.writableFinished) aborted = true;
     });
 
-    // O Telegram exige offsets alinhados; começamos no bloco certo e descartamos o excesso
-    const aligned = start - (start % CHUNK);
-    let skip = start - aligned;
-    let remaining = end - start + 1;
-
     try {
-      for await (const chunk of client.iterDownload({
-        file: msg.media,
-        offset: bigInt(aligned),
-        requestSize: CHUNK,
-        fileSize: bigInt(size),
-      })) {
-        if (aborted) break;
-        let buf = chunk;
-        if (skip) {
-          buf = buf.subarray(skip);
-          skip = 0;
+      let pieceStart = 0;
+      for (let i = 0; i < pieces.length && !aborted; i++) {
+        const pieceSize = pieces[i].size;
+        const pieceEnd = pieceStart + pieceSize - 1;
+        if (pieceEnd >= start && pieceStart <= end) {
+          // trecho pedido dentro desta parte
+          const from = Math.max(start, pieceStart) - pieceStart;
+          const to = Math.min(end, pieceEnd) - pieceStart;
+          // O Telegram exige offsets alinhados; começamos no bloco certo e descartamos o excesso
+          const aligned = from - (from % CHUNK);
+          let skip = from - aligned;
+          let remaining = to - from + 1;
+          for await (const chunk of client.iterDownload({
+            file: msgs[i].media,
+            offset: bigInt(aligned),
+            requestSize: CHUNK,
+            fileSize: bigInt(pieceSize),
+          })) {
+            if (aborted) break;
+            let buf = chunk;
+            if (skip) {
+              buf = buf.subarray(skip);
+              skip = 0;
+            }
+            if (buf.length > remaining) buf = buf.subarray(0, remaining);
+            remaining -= buf.length;
+            if (!res.write(buf)) {
+              await new Promise((resolve) => {
+                res.once("drain", resolve);
+                res.once("close", resolve);
+              });
+            }
+            if (remaining <= 0) break;
+          }
         }
-        if (buf.length > remaining) buf = buf.subarray(0, remaining);
-        remaining -= buf.length;
-        if (!res.write(buf)) {
-          await new Promise((resolve) => {
-            res.once("drain", resolve);
-            res.once("close", resolve);
-          });
-        }
-        if (remaining <= 0) break;
+        pieceStart += pieceSize;
       }
     } catch (err) {
       console.error("Erro no download:", err.message);
@@ -1297,7 +1411,6 @@ app.get(
     res.end();
   })
 );
-
 // ----- Erros -----
 app.use((err, req, res, next) => {
   console.error(err);

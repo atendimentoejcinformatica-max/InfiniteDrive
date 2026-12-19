@@ -913,7 +913,6 @@ function renderPcb(data) {
       const parts = [];
       if (r.uploaded) parts.push(`${r.uploaded} novo(s)`);
       if (r.updated) parts.push(`${r.updated} atualizado(s)`);
-      if (r.skipped) parts.push(`${r.skipped} maior(es) que 2 GB pulado(s)`);
       if (r.failed) parts.push(`${r.failed} com erro`);
       lines.push(r.stopped ? "Parado por você" : parts.length ? parts.join(" · ") : "Nada novo para enviar ✓");
     }

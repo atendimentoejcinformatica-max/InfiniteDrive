@@ -5,7 +5,8 @@ O InfiniteDrive é uma nuvem pessoal que roda no seu PC e guarda os arquivos na 
 músicas e PDFs.
 
 - Espaço praticamente ilimitado (o Telegram não cobra pelo armazenamento)
-- Arquivos de até **2 GB** cada (**4 GB** com Telegram Premium)
+- Arquivos de **qualquer tamanho**: acima de 2 GB (limite do Telegram) o InfiniteDrive divide em partes
+  sozinho e junta tudo de novo ao baixar ou assistir
 - Miniaturas de fotos e vídeos, modo grade ou lista, tema claro e escuro
 - Pastas, favoritos, busca, categorias (Fotos, Vídeos, Músicas, Documentos) e Recentes
 - Envie arquivos ou pastas inteiras arrastando para a janela, com velocidade e tempo restante
@@ -46,7 +47,7 @@ Vídeos, Downloads) e ligue o backup automático. O InfiniteDrive confere as pas
 - Apagou um arquivo do PC? A cópia continua na nuvem.
 - Alterou um arquivo? A versão nova vai para a nuvem, e a antiga fica 30 dias na Lixeira.
 - O primeiro envio pode demorar bastante: a tela mostra quanto falta de cada pasta antes de você ligar.
-- Arquivos temporários, atalhos e arquivos maiores que 2 GB (4 GB no Premium) são pulados.
+- Arquivos temporários e atalhos são pulados. Arquivos acima de 2 GB são enviados em partes.
 
 ## 🗑️ Lixeira
 
