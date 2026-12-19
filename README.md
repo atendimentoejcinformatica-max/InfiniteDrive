@@ -9,12 +9,32 @@ músicas e PDFs.
 - Miniaturas de fotos e vídeos, modo grade ou lista, tema claro e escuro
 - Pastas, favoritos, busca, categorias (Fotos, Vídeos, Músicas, Documentos) e Recentes
 - Envie arquivos ou pastas inteiras arrastando para a janela, com velocidade e tempo restante
-- Selecione vários itens para mover, baixar, favoritar ou excluir de uma vez
-- Menu do botão direito e arrastar itens para dentro de pastas
-- Vídeos com avanço e retrocesso (streaming direto do Telegram) e prévia com setas ← →
+- Vídeos com avanço e retrocesso (streaming direto do Telegram)
+- Backup automático: formatou o PC, é só fazer login de novo
 - Roda só no seu computador: ninguém de fora acessa
 
-### Atalhos
+## ⬇️ Como instalar (Windows)
+
+1. Vá em **[Releases](../../releases/latest)** e baixe o **`InfiniteDrive.exe`**.
+2. Dê dois cliques nele. O navegador abre sozinho no InfiniteDrive.
+3. Digite o número do seu Telegram com DDI (ex.: `+5511999999999`) e o código que chegar no app.
+
+Pronto! Arraste arquivos para a janela e eles vão para a sua nuvem.
+
+> **O Windows mostrou "O Windows protegeu o computador"?** Isso aparece com programas novos que ainda não
+> são assinados digitalmente. Clique em **Mais informações** → **Executar assim mesmo**.
+
+- Deixe a janela preta aberta enquanto usa o InfiniteDrive. Fechou, é só abrir o `.exe` de novo.
+- Seus dados de login e pastas ficam em `%APPDATA%\InfiniteDrive`. **Não compartilhe essa pasta.**
+
+## Formatou o PC? 🛡️
+
+Nada se perde. Os arquivos estão no Telegram, e a cada mudança o InfiniteDrive guarda uma cópia das suas
+pastas nas Mensagens Salvas (`infinitedrive-backup.json` — não apague essa mensagem). Baixe o `.exe` de novo
+e faça login com o mesmo número: tudo volta sozinho. Se o backup tiver sido apagado, use o botão
+**🔄 Recuperar arquivos do Telegram**: ele remonta as pastas lendo a legenda de cada arquivo.
+
+## Atalhos
 
 | Tecla | Ação |
 |---|---|
@@ -25,73 +45,49 @@ músicas e PDFs.
 | `/` | Buscar |
 | `← →` na prévia | Arquivo anterior / próximo |
 
-## Passo a passo
+## Como funciona
 
-### 1. Instalar o Node.js
-Baixe a versão **LTS** em <https://nodejs.org> e instale (pode deixar tudo no padrão).
+```
+Navegador ──► InfiniteDrive (seu PC) ──► Telegram (Mensagens Salvas)
+              └─ db.json: pastas e quais mensagens guardam cada arquivo
+```
 
-### 2. Pegar o API ID e o API Hash do Telegram
-1. Entre em <https://my.telegram.org> com o seu número.
-2. Clique em **API development tools**.
-3. Preencha *App title* (ex.: `InfiniteDrive`) e *Short name* (ex.: `infinitedrive`) e clique em **Create application**.
-4. Copie o **App api_id** e o **App api_hash**.
+- Cada arquivo vira uma mensagem nas suas **Mensagens Salvas**, com uma legenda mostrando a pasta e o nome.
+- O download é feito em pedaços direto do Telegram, então dá para assistir vídeos sem baixar tudo.
+- Excluir um arquivo no InfiniteDrive também apaga a mensagem no Telegram.
+- Enviar uma quantidade enorme de arquivos sem parar pode fazer o Telegram pedir uma pausa
+  (*FLOOD_WAIT*). O InfiniteDrive espera e continua.
 
-> ⚠️ Não mostre o API Hash, os códigos de login nem a pasta `data/` em vídeo. Quem tiver o arquivo
-> `data/config.json` consegue entrar na sua conta do Telegram. Desfoque essas partes ao gravar.
+---
 
-### 3. Rodar
-Dê dois cliques em **`iniciar.bat`**. Na primeira vez ele instala as dependências (leva cerca de um minuto)
-e depois abre o navegador em <http://127.0.0.1:3000>.
+## Para desenvolvedores
 
-Ou pelo terminal, dentro da pasta do projeto:
+Rodar pelo código-fonte (precisa do [Node.js](https://nodejs.org) LTS):
 
 ```powershell
 npm install
 npm start
 ```
 
-### 4. Fazer login
-Cole o API ID, o API Hash e o seu telefone com DDI (ex.: `+5511999999999`). O Telegram manda um código
-no próprio app. Se você usa verificação em duas etapas, ele pede a senha também.
+Ou dê dois cliques em `iniciar.bat`. Abre em <http://127.0.0.1:3000> e os dados ficam em `data/`.
+Pelo código-fonte, cada pessoa usa as próprias chaves de API, criadas em <https://my.telegram.org/apps>
+(plataforma *Desktop*).
 
-Pronto! Arraste arquivos para a janela e eles vão para a sua nuvem.
+Gerar o `.exe`:
 
-## Como funciona
-
-```
-Navegador ──► Servidor InfiniteDrive (seu PC) ──► Telegram (Mensagens Salvas)
-             └─ data/db.json: pastas e quais mensagens guardam cada arquivo
+```powershell
+npm run build
 ```
 
-- Cada arquivo vira uma mensagem nas suas **Mensagens Salvas**, com uma legenda mostrando a pasta e o nome
-  (a legenda é atualizada quando você renomeia ou move).
-- A estrutura de pastas fica em `data/db.json` e, **automaticamente**, também no Telegram: a cada mudança o
-  InfiniteDrive guarda uma cópia (`infinitedrive-backup.json`) nas Mensagens Salvas. Não apague essa mensagem.
-
-## Formatou o PC? 🛡️
-
-Nada se perde. Instale o InfiniteDrive de novo e faça login com o mesmo número: ele encontra o backup no
-Telegram e traz de volta todas as pastas, nomes e favoritos sozinho. Se o backup tiver sido apagado, use
-o botão **🔄 Recuperar arquivos do Telegram** (no quadro de armazenamento): ele remonta as pastas lendo a
-legenda de cada arquivo.
-- O download é feito em pedaços direto do Telegram, então dá para assistir vídeos sem baixar tudo.
-
-## Estrutura do projeto
+O `build.js` empacota tudo com esbuild e gera `dist/InfiniteDrive.exe` (Node *single executable*). Se houver
+chaves em `INFINITEDRIVE_API_ID` / `INFINITEDRIVE_API_HASH` ou em `data/config.json`, elas são embutidas no
+`.exe` para o login pedir só o telefone. As chaves nunca vão para o código-fonte.
 
 | Arquivo | O que faz |
 |---|---|
-| `server.js` | Servidor: login no Telegram, pastas, upload e download |
-| `public/index.html` | Página (login e gerenciador de arquivos) |
-| `public/app.js` | Lógica da página |
-| `public/style.css` | Visual |
-| `iniciar.bat` | Atalho para instalar e abrir no Windows |
-| `data/` | Criada sozinha: sessão do login, banco de pastas e miniaturas (**não compartilhe**) |
-
-## Dicas e limites
-
-- Para mudar a porta: `set PORT=4000` antes de `npm start`.
-- Excluir um arquivo no InfiniteDrive também apaga a mensagem no Telegram.
-- Use com moderação: enviar uma quantidade enorme de arquivos sem parar pode fazer o Telegram pedir
-  uma pausa (erro *FLOOD_WAIT*). O InfiniteDrive avisa e é só esperar.
+| `server.js` | Servidor: login no Telegram, pastas, upload, download, backup |
+| `public/` | Página (HTML, JavaScript e CSS) |
+| `build.js`, `sea-config.json` | Geração do `.exe` |
+| `iniciar.bat` | Atalho para rodar pelo código-fonte no Windows |
 
 Feito com [GramJS](https://github.com/gram-js/gramjs) e [Express](https://expressjs.com). Licença MIT.

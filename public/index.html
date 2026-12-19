@@ -30,16 +30,22 @@
       <div class="steps-indicator"><i class="on"></i><i></i><i></i></div>
 
       <form id="step-phone" class="step">
-        <label>API ID
-          <input name="apiId" inputmode="numeric" placeholder="1234567" required />
-        </label>
-        <label>API Hash
-          <input name="apiHash" placeholder="a1b2c3d4..." autocomplete="off" required />
-        </label>
-        <p class="hint">Crie os dois em <a href="https://my.telegram.org/apps" target="_blank" rel="noopener">my.telegram.org/apps</a> (plataforma: Desktop).</p>
+        <p id="easy-hint" class="hidden">Entre com o número do seu Telegram. Vamos mandar um código no app.</p>
         <label>Telefone (com DDI)
           <input name="phone" type="tel" placeholder="+5511999999999" required />
         </label>
+        <details id="api-box" class="api-box">
+          <summary>Usar minhas próprias chaves de API <small>(opcional)</small></summary>
+          <div class="api-fields">
+            <label>API ID
+              <input name="apiId" inputmode="numeric" placeholder="1234567" />
+            </label>
+            <label>API Hash
+              <input name="apiHash" placeholder="a1b2c3d4..." autocomplete="off" />
+            </label>
+            <p class="hint">Crie os dois em <a href="https://my.telegram.org/apps" target="_blank" rel="noopener">my.telegram.org/apps</a> (plataforma: Desktop).</p>
+          </div>
+        </details>
         <button class="btn primary" type="submit">Enviar código →</button>
       </form>
 

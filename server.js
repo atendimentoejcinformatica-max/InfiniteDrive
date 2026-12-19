@@ -13,9 +13,34 @@ const { StringSession } = require("telegram/sessions");
 const { CustomFile } = require("telegram/client/uploads");
 const { computeCheck } = require("telegram/Password");
 
+// Rodando como InfiniteDrive.exe (Node "single executable")?
+let sea = null;
+try {
+  sea = require("node:sea");
+  if (!sea.isSea()) sea = null;
+} catch {
+  sea = null;
+}
+const IS_EXE = !!sea;
+
+// Chaves de API embutidas na hora de gerar o .exe (build.js). No código-fonte ficam vazias
+// e cada pessoa usa as próprias, criadas em my.telegram.org.
+const DEFAULT_API_ID = process.env.INFINITEDRIVE_API_ID || "";
+const DEFAULT_API_HASH = process.env.INFINITEDRIVE_API_HASH || "";
+
+// esconde o aviso "ExperimentalWarning" que só confunde quem usa
+process.removeAllListeners("warning");
+process.on("warning", (w) => {
+  if (w.name !== "ExperimentalWarning") console.warn(w.message);
+});
+
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = "127.0.0.1"; // só aceita conexões do próprio PC
-const DATA_DIR = path.join(__dirname, "data");
+const URL_LOCAL = `http://127.0.0.1:${PORT}`;
+// No .exe os dados ficam em %APPDATA%\InfiniteDrive; no código-fonte, na pasta data/
+const DATA_DIR = IS_EXE
+  ? path.join(process.env.APPDATA || require("os").homedir(), "InfiniteDrive")
+  : path.join(__dirname, "data");
 const TMP_DIR = path.join(DATA_DIR, "tmp");
 const CONFIG_FILE = path.join(DATA_DIR, "config.json");
 const DB_FILE = path.join(DATA_DIR, "db.json");
@@ -100,7 +125,22 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.static(path.join(__dirname, "public")));
+if (IS_EXE) {
+  // no .exe a página vai embutida dentro do próprio arquivo
+  const ASSETS = {
+    "/": ["index.html", "text/html; charset=utf-8"],
+    "/index.html": ["index.html", "text/html; charset=utf-8"],
+    "/app.js": ["app.js", "application/javascript; charset=utf-8"],
+    "/style.css": ["style.css", "text/css; charset=utf-8"],
+  };
+  app.get(Object.keys(ASSETS), (req, res) => {
+    const [name, type] = ASSETS[req.path];
+    res.setHeader("Content-Type", type);
+    res.send(sea.getAsset(name, "utf8"));
+  });
+} else {
+  app.use(express.static(path.join(__dirname, "public")));
+}
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
@@ -123,16 +163,17 @@ app.get("/api/status", (req, res) => {
   res.json({
     loggedIn: !!(client && me),
     user: userInfo(),
-    apiId: config.apiId || "",
-    hasApiHash: !!config.apiHash,
+    apiId: config.apiId && config.apiId !== DEFAULT_API_ID ? config.apiId : "",
+    hasApiHash: !!config.apiHash && config.apiHash !== DEFAULT_API_HASH,
+    builtInKeys: !!(DEFAULT_API_ID && DEFAULT_API_HASH),
   });
 });
 
 app.post(
   "/api/login/start",
   wrap(async (req, res) => {
-    const apiId = String(req.body.apiId || config.apiId || "").trim();
-    const apiHash = String(req.body.apiHash || config.apiHash || "").trim();
+    const apiId = String(req.body.apiId || config.apiId || DEFAULT_API_ID).trim();
+    const apiHash = String(req.body.apiHash || config.apiHash || DEFAULT_API_HASH).trim();
     const phone = String(req.body.phone || "").replace(/[^\d+]/g, "");
     if (!apiId || !apiHash || !phone) {
       return res.status(400).json({ error: "Preencha API ID, API Hash e telefone" });
@@ -804,9 +845,42 @@ app.use((err, req, res, next) => {
   else res.end();
 });
 
-restoreSession().finally(() => {
+function openBrowser() {
+  if (process.env.INFINITEDRIVE_NO_BROWSER) return;
+  if (process.platform === "win32") require("child_process").exec(`start "" "${URL_LOCAL}"`);
+  else if (process.platform === "darwin") require("child_process").exec(`open "${URL_LOCAL}"`);
+  else require("child_process").exec(`xdg-open "${URL_LOCAL}"`);
+}
+
+function portInUse() {
+  return new Promise((resolve) => {
+    const probe = require("net").createServer();
+    probe.once("error", () => resolve(true));
+    probe.once("listening", () => probe.close(() => resolve(false)));
+    probe.listen(PORT, HOST);
+  });
+}
+
+(async function start() {
+  process.title = "InfiniteDrive";
+  if (await portInUse()) {
+    // já tem um InfiniteDrive aberto: só mostra ele no navegador
+    console.log("O InfiniteDrive já está aberto. Abrindo o navegador...");
+    if (IS_EXE) openBrowser();
+    setTimeout(() => process.exit(0), 1500);
+    return;
+  }
+  console.log("☁️  Iniciando o InfiniteDrive...");
+  await restoreSession();
   app.listen(PORT, HOST, () => {
     console.log("\n☁️  InfiniteDrive rodando!");
-    console.log(`   Abra no navegador: http://127.0.0.1:${PORT}\n`);
+    console.log(`   Abra no navegador: ${URL_LOCAL}`);
+    if (IS_EXE) {
+      console.log("\n   ⚠️  Não feche esta janela enquanto estiver usando o InfiniteDrive.");
+      console.log(`   Seus dados ficam em: ${DATA_DIR}\n`);
+      openBrowser();
+    } else {
+      console.log("");
+    }
   });
-});
+})();

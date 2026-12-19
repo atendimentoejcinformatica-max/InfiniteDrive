@@ -1315,7 +1315,17 @@ $("#sidebar-backdrop").addEventListener("click", closeSidebar);
     const form = $("#step-phone");
     if (status.apiId) form.apiId.value = status.apiId;
     if (status.hasApiHash) form.apiHash.placeholder = "(já salvo — deixe em branco para manter)";
-    form.apiHash.required = !status.hasApiHash;
+    if (status.builtInKeys) {
+      // .exe com chaves embutidas: só o telefone é obrigatório
+      $("#easy-hint").classList.remove("hidden");
+      $("#api-box").open = !!status.apiId;
+    } else {
+      // código-fonte: cada um usa as próprias chaves
+      $("#api-box").open = true;
+      $("#api-box summary").innerHTML = "Chaves de API do Telegram";
+      form.apiId.required = !status.apiId;
+      form.apiHash.required = !status.hasApiHash;
+    }
     showStep("#step-phone");
   } catch {
     document.body.textContent = "Não foi possível falar com o servidor do InfiniteDrive. Ele está rodando?";
