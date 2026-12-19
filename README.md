@@ -18,8 +18,9 @@ músicas e PDFs.
 
 ## ⬇️ Como instalar (Windows)
 
-1. Vá em **[Releases](../../releases/latest)** e baixe o **`InfiniteDrive.exe`**.
-2. Dê dois cliques nele. O navegador abre sozinho no InfiniteDrive.
+1. Vá em **[Releases](../../releases/latest)** e baixe o **`InfiniteDrive-Setup-x.x.x.exe`**.
+2. Dê dois cliques nele. Ele instala sozinho (não pede administrador), cria atalhos na Área de Trabalho e no
+   menu Iniciar e já abre o InfiniteDrive.
 3. Digite o número do seu Telegram com **+55** e o DDD (ex.: `+5511999999999`) e o código que chegar no app.
 
 Pronto! Arraste arquivos para a janela e eles vão para a sua nuvem.
@@ -27,8 +28,14 @@ Pronto! Arraste arquivos para a janela e eles vão para a sua nuvem.
 > **O Windows mostrou "O Windows protegeu o computador"?** Isso aparece com programas novos que ainda não
 > são assinados digitalmente. Clique em **Mais informações** → **Executar assim mesmo**.
 
-- Deixe a janela preta aberta enquanto usa o InfiniteDrive. Fechou, é só abrir o `.exe` de novo.
+- **Fechar a janela não fecha o InfiniteDrive**: ele continua no ícone ☁️ perto do relógio (assim o Backup do
+  PC segue funcionando). Para fechar de vez, clique com o botão direito no ícone → **Sair**.
+- No mesmo ícone dá para ligar **Iniciar com o Windows**.
+- Para desinstalar: **Configurações → Aplicativos → InfiniteDrive → Desinstalar**. Seu login e suas pastas
+  continuam guardados.
 - Seus dados de login e pastas ficam em `%APPDATA%\InfiniteDrive`. **Não compartilhe essa pasta.**
+- Prefere sem instalar? Na mesma página tem o **`InfiniteDrive.exe`** portátil: ele abre no navegador e precisa
+  ficar com a janela preta aberta.
 
 ## Formatou o PC? 🛡️
 
@@ -104,11 +111,22 @@ O `build.js` empacota tudo com esbuild e gera `dist/InfiniteDrive.exe` (Node *si
 chaves em `INFINITEDRIVE_API_ID` / `INFINITEDRIVE_API_HASH` ou em `data/config.json`, elas são embutidas no
 `.exe` para o login pedir só o telefone. As chaves nunca vão para o código-fonte.
 
+Aplicativo com instalador (Electron):
+
+```powershell
+npm run app         # abre o aplicativo pelo código-fonte
+npm run build:app   # gera dist/InfiniteDrive-Setup-<versão>.exe
+```
+
+> O gerador do instalador (NSIS) não funciona em caminhos com mais de ~260 caracteres. Se der
+> "could not open file", copie o projeto para uma pasta com caminho curto (ex.: `C:\dev\InfiniteDrive`).
+
 | Arquivo | O que faz |
 |---|---|
 | `server.js` | Servidor: login no Telegram, pastas, upload, download, backup |
 | `public/` | Página (HTML, JavaScript e CSS) |
-| `build.js`, `sea-config.json` | Geração do `.exe` |
+| `electron/main.js`, `build-app.js`, `assets/` | Aplicativo (janela, ícone perto do relógio) e instalador |
+| `build.js`, `sea-config.json` | Geração do `.exe` portátil |
 | `iniciar.bat` | Atalho para rodar pelo código-fonte no Windows |
 
 Feito com [GramJS](https://github.com/gram-js/gramjs) e [Express](https://expressjs.com). Licença MIT.

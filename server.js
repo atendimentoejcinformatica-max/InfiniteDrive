@@ -22,6 +22,8 @@ try {
   sea = null;
 }
 const IS_EXE = !!sea;
+// Rodando dentro do aplicativo (electron/main.js)? Aí quem abre a janela e fecha é o app.
+const IS_APP = !!process.env.INFINITEDRIVE_APP;
 
 // Chaves de API embutidas na hora de gerar o .exe (build.js). No código-fonte ficam vazias
 // e cada pessoa usa as próprias, criadas em my.telegram.org.
@@ -38,9 +40,9 @@ const PORT = Number(process.env.PORT) || 3000;
 const HOST = "127.0.0.1"; // só aceita conexões do próprio PC
 const URL_LOCAL = `http://127.0.0.1:${PORT}`;
 // No .exe os dados ficam em %APPDATA%\InfiniteDrive; no código-fonte, na pasta data/
-const DATA_DIR = IS_EXE
-  ? path.join(process.env.APPDATA || require("os").homedir(), "InfiniteDrive")
-  : path.join(__dirname, "data");
+const DATA_DIR =
+  process.env.INFINITEDRIVE_DATA_DIR ||
+  (IS_EXE ? path.join(process.env.APPDATA || require("os").homedir(), "InfiniteDrive") : path.join(__dirname, "data"));
 const TMP_DIR = path.join(DATA_DIR, "tmp");
 const CONFIG_FILE = path.join(DATA_DIR, "config.json");
 const DB_FILE = path.join(DATA_DIR, "db.json");
@@ -139,7 +141,7 @@ if (IS_EXE) {
     res.send(sea.getAsset(name, "utf8"));
   });
 } else {
-  app.use(express.static(path.join(__dirname, "public")));
+  app.use(express.static(process.env.INFINITEDRIVE_PUBLIC_DIR || path.join(__dirname, "public")));
 }
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -655,15 +657,21 @@ app.post(
   })
 );
 
-// Ao fechar a janela do servidor, termina o backup pendente
-for (const sig of ["SIGINT", "SIGHUP", "SIGTERM"]) {
-  process.on(sig, async () => {
-    if (backupTimer && client) {
-      console.log("Salvando backup no Telegram antes de sair...");
-      await flushBackup().catch(() => {});
-    }
-    process.exit(0);
-  });
+// Ao fechar, termina o backup pendente
+async function shutdown() {
+  pcb.stopRequested = true;
+  if (backupTimer && client) {
+    console.log("Salvando backup no Telegram antes de sair...");
+    await flushBackup().catch(() => {});
+  }
+}
+if (!IS_APP) {
+  for (const sig of ["SIGINT", "SIGHUP", "SIGTERM"]) {
+    process.on(sig, async () => {
+      await shutdown();
+      process.exit(0);
+    });
+  }
 }
 
 // ----- Pastas e arquivos -----
@@ -1452,7 +1460,18 @@ function portInUse() {
   });
 }
 
-(async function start() {
+// Dentro do aplicativo: o app espera "ready" para abrir a janela e chama "shutdown" ao sair
+if (IS_APP) {
+  module.exports.ready = (async () => {
+    await restoreSession();
+    purgeExpired();
+    await new Promise((resolve, reject) => app.listen(PORT, HOST, resolve).once("error", reject));
+    console.log(`☁️  InfiniteDrive rodando em ${URL_LOCAL} (aplicativo)`);
+    return URL_LOCAL;
+  })();
+  module.exports.shutdown = shutdown;
+  module.exports.dataDir = DATA_DIR;
+} else (async function start() {
   process.title = "InfiniteDrive";
   if (await portInUse()) {
     // já tem um InfiniteDrive aberto: só mostra ele no navegador
