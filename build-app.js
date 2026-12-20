@@ -39,7 +39,10 @@ esbuild.buildSync({
 });
 console.log("📦 Servidor empacotado em build/app-server.js");
 
-// 2) o instalador
+// 2) o rclone, que monta a unidade "Infinite" no Explorador (vai em resources/tools)
+require("child_process").execFileSync(process.execPath, [path.join(__dirname, "scripts", "baixar-rclone.js")], { stdio: "inherit" });
+
+// 3) o instalador
 builder
   .build({
     targets: builder.Platform.WINDOWS.createTarget("nsis", builder.Arch.x64),
@@ -50,6 +53,7 @@ builder
       directories: { output: "dist", buildResources: "assets" },
       files: ["electron/**", "build/app-server.js", "public/**", "assets/icon.png", "package.json", "!node_modules/**"],
       asar: true,
+      extraResources: [{ from: "vendor/rclone.exe", to: "tools/rclone.exe" }],
       npmRebuild: false, // o servidor já vai empacotado: nada de node_modules no app
       nodeGypRebuild: false,
       win: { icon: "assets/icon.png", target: "nsis" },

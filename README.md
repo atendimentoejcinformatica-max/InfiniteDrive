@@ -37,6 +37,30 @@ Pronto! Arraste arquivos para a janela e eles vão para a sua nuvem.
 - Prefere sem instalar? Na mesma página tem o **`InfiniteDrive.exe`** portátil: ele abre no navegador e precisa
   ficar com a janela preta aberta.
 
+## 💽 Unidade Infinite no Explorador de Arquivos
+
+O InfiniteDrive também aparece como um disco no **Explorador de Arquivos**: a unidade **Infinite (I:)**,
+com **1 PB** de tamanho. Dá para abrir, salvar, copiar, arrastar, renomear e apagar arquivos nela como num
+HD comum, e por trás tudo vai para o Telegram.
+
+1. Clique com o botão direito no ícone ☁️ perto do relógio.
+2. Marque **Unidade Infinite (I:) no Explorador · 1 PB**.
+3. Na primeira vez, o InfiniteDrive pede para instalar o **WinFsp** (gratuito, [winfsp.dev](https://winfsp.dev)).
+   Ele baixa o instalador oficial, confere a assinatura digital e abre. O Windows pede permissão de
+   administrador uma vez.
+
+Bom saber:
+
+- O **1 PB é simbólico**: o Telegram não limita o total guardado. O que limita na prática é a velocidade da
+  sua internet para enviar e baixar.
+- Ao salvar na unidade, o arquivo fica primeiro no HD (até 10 GB de cache) e vai para o Telegram por trás.
+  Se você fechar o InfiniteDrive antes de terminar, o envio continua quando ele abrir de novo.
+- Abrir um arquivo grande pela unidade depende da internet, porque ele vem do Telegram.
+- Excluir pela unidade manda para a **Lixeira** do InfiniteDrive (30 dias para restaurar). Salvar por cima
+  de um arquivo também guarda a versão antiga na Lixeira.
+- Se a letra I: já estiver em uso, a unidade usa outra letra livre.
+- A unidade só funciona no aplicativo (instalador), não no `InfiniteDrive.exe` portátil.
+
 ## Formatou o PC? 🛡️
 
 Nada se perde. Os arquivos estão no Telegram, e a cada mudança o InfiniteDrive guarda uma cópia das suas
@@ -124,6 +148,10 @@ npm run build:app   # gera dist/InfiniteDrive-Setup-<versão>.exe
 | Arquivo | O que faz |
 |---|---|
 | `server.js` | Servidor: login no Telegram, pastas, upload, download, backup |
+| `webdav.js` | WebDAV em `/dav`, usado pela unidade Infinite do Explorador |
+| `electron/drive.js` | Monta a unidade Infinite (rclone + WinFsp) e instala o WinFsp quando falta |
+| `scripts/baixar-rclone.js` | Baixa o rclone (SHA-256 conferido) para ir junto no instalador |
+| `test/` | Teste do WebDAV e da unidade sem Telegram (`node test/dav-mock.js`) |
 | `public/` | Página (HTML, JavaScript e CSS) |
 | `electron/main.js`, `build-app.js`, `assets/` | Aplicativo (janela, ícone perto do relógio) e instalador |
 | `build.js`, `sea-config.json` | Geração do `.exe` portátil |

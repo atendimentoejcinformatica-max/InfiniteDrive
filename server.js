@@ -116,6 +116,40 @@ async function restoreSession() {
 
 // ---------- Express ----------
 const app = express();
+
+// ----- Unidade "Infinite" no Explorador de Arquivos (WebDAV em /dav) -----
+// Vem antes do express.json: o WebDAV recebe o arquivo cru, mesmo que seja um .json.
+// O usuário e a senha são criados na primeira vez e ficam no config.json.
+function davCredentials() {
+  if (!config.dav || !config.dav.pass) {
+    config.dav = { user: "infinite", pass: crypto.randomBytes(24).toString("hex") };
+    saveConfig();
+  }
+  return config.dav;
+}
+app.use(
+  "/dav",
+  require("./webdav")({
+    getDb: () => db,
+    getClient: () => client,
+    isLoggedIn: () => !!(client && me),
+    getCredentials: davCredentials,
+    live: (x) => live(x),
+    newId: () => newId(),
+    saveDb: () => saveDb(),
+    trashItems: (o) => trashItems(o),
+    queueCaptions: (f) => queueCaptions(f),
+    sendToTelegram: (o) => sendToTelegram(o),
+    sendFileContent: (req, res, file, opts) => sendFileContent(req, res, file, opts),
+    descendantFolderIds: (id) => descendantFolderIds(id),
+    cleanFolderName: (n) => cleanFolderName(n),
+    mimeOf: (n) => mimeOf(n),
+    msgIdsOf: (f) => msgIdsOf(f),
+    thumbPath: (id) => thumbPath(id),
+    TMP_DIR,
+  })
+);
+
 app.use(express.json());
 
 // Bloqueia pedidos vindos de outros sites (proteção contra CSRF)
@@ -334,7 +368,8 @@ function parseCaption(text) {
 }
 
 // todas as mensagens de um arquivo (mais de uma quando ele foi dividido em partes)
-const msgIdsOf = (f) => (f.parts ? f.parts.map((p) => p.messageId) : [f.messageId]);
+// (arquivo vazio, criado pela unidade do Explorador, não tem mensagem: o Telegram não aceita 0 bytes)
+const msgIdsOf = (f) => (f.parts ? f.parts.map((p) => p.messageId) : f.messageId ? [f.messageId] : []);
 
 // =============================================================
 //  Arquivos grandes: o Telegram aceita até 2 GB por arquivo. Acima disso,
@@ -1334,14 +1369,20 @@ app.get(
   wrap(async (req, res) => {
     const file = db.files.find((f) => f.id === req.params.id);
     if (!file) return res.status(404).json({ error: "Arquivo não encontrado" });
+    await sendFileContent(req, res, file, { download: !!req.query.download });
+  })
+);
 
+// envia o conteúdo de um arquivo (usado pela página e pela unidade do Explorador)
+async function sendFileContent(req, res, file, { download = false } = {}) {
+  {
     // arquivo dividido em partes: cada parte é uma mensagem
-    const pieces = file.parts || [{ messageId: file.messageId, size: file.size }];
-    const msgs = await client.getMessages("me", { ids: pieces.map((p) => p.messageId) });
+    const pieces = file.parts || (file.messageId ? [{ messageId: file.messageId, size: file.size }] : []);
+    const msgs = pieces.length ? await client.getMessages("me", { ids: pieces.map((p) => p.messageId) }) : [];
     if (msgs.length !== pieces.length || msgs.some((m) => !m || !m.media)) {
       return res.status(410).json({ error: "A mensagem foi apagada no Telegram" });
     }
-    const size = file.size;
+    const size = pieces.length ? file.size : 0;
     let start = 0;
     let end = size - 1;
     const range = /bytes=(\d*)-(\d*)/.exec(req.headers.range || "");
@@ -1360,7 +1401,7 @@ app.get(
       res.setHeader("Content-Range", `bytes ${start}-${end}/${size}`);
     }
 
-    const disposition = req.query.download ? "attachment" : "inline";
+    const disposition = download ? "attachment" : "inline";
     res.setHeader("Content-Type", file.mime);
     res.setHeader("Accept-Ranges", "bytes");
     res.setHeader("Content-Length", size === 0 ? 0 : end - start + 1);
@@ -1417,8 +1458,8 @@ app.get(
       console.error("Erro no download:", err.message);
     }
     res.end();
-  })
-);
+  }
+}
 // ----- Erros -----
 app.use((err, req, res, next) => {
   console.error(err);
@@ -1472,6 +1513,9 @@ if (IS_APP) {
   module.exports.shutdown = shutdown;
   module.exports.isBusy = () => pcb.running || jobs.size > 0; // backup ou envio em andamento
   module.exports.dataDir = DATA_DIR;
+  // para a unidade "Infinite" no Explorador (electron/drive.js)
+  module.exports.isLoggedIn = () => !!(client && me);
+  module.exports.davInfo = () => ({ url: `${URL_LOCAL}/dav`, ...davCredentials() });
 } else (async function start() {
   process.title = "InfiniteDrive";
   if (await portInUse()) {

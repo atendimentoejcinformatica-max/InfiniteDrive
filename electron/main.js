@@ -18,6 +18,7 @@ let tray = null;
 let server = null; // o servidor do InfiniteDrive (quando é este app que roda ele)
 let url = null;
 let quitting = false;
+let drive = null; // unidade "Infinite" no Explorador (electron/drive.js)
 
 app.setAppUserModelId("com.infinitedrive.app");
 // os dados do InfiniteDrive ficam em %APPDATA%\InfiniteDrive (os mesmos do InfiniteDrive.exe);
@@ -118,7 +119,7 @@ function watchExternal(port) {
 // (o Backup do PC só roda com o app aberto). Fica gravado que isso já foi
 // feito, então se a pessoa desmarcar no menu, o app respeita e não liga de novo.
 function enableStartupOnFirstRun() {
-  if (!app.isPackaged) return;
+  if (!app.isPackaged || process.env.INFINITEDRIVE_TEST_DATA) return; // teste não mexe no início do Windows
   const fs = require("fs");
   const flag = path.join(app.getPath("userData"), "inicio-automatico-configurado");
   if (fs.existsSync(flag)) return;
@@ -152,6 +153,53 @@ async function start() {
   }
   createWindow();
   if (!START_HIDDEN) showWindow();
+  startDrive();
+}
+
+// ---------- unidade "Infinite" (1 PB) no Explorador de Arquivos ----------
+function startDrive() {
+  const { createDrive } = require("./drive");
+  drive = createDrive({ app, getServer: () => server, dataDir: DATA_DIR, onChange: updateTrayMenu });
+  drive.start();
+  updateTrayMenu();
+}
+
+async function toggleDrive(on) {
+  const { dialog } = require("electron");
+  if (on && !drive.winfspInstalled()) {
+    const { response } = await dialog.showMessageBox({
+      type: "question",
+      title: "Unidade Infinite no Explorador",
+      message: "Para a unidade Infinite aparecer no Explorador de Arquivos, o InfiniteDrive precisa do WinFsp.",
+      detail:
+        "O WinFsp é gratuito (winfsp.dev). O InfiniteDrive baixa o instalador oficial, confere a assinatura digital e abre ele.\n\nO Windows vai pedir permissão de administrador uma vez.",
+      buttons: ["Instalar o WinFsp", "Cancelar"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response !== 0) return updateTrayMenu();
+    try {
+      if (tray) tray.setToolTip("InfiniteDrive · instalando o WinFsp...");
+      await drive.installWinFsp();
+    } catch (err) {
+      dialog.showErrorBox("InfiniteDrive", `Não deu para instalar o WinFsp:\n\n${err.message}`);
+      return updateTrayMenu();
+    }
+  }
+  const st = await drive.setEnabled(on);
+  if (on && st.mounted) {
+    if (Notification.isSupported()) {
+      new Notification({
+        title: `Unidade Infinite (${st.letter}:) pronta`,
+        body: "Ela aparece no Explorador de Arquivos. O que você salvar nela vai para o Telegram.",
+        icon: ICON,
+      }).show();
+    }
+    drive.open();
+  } else if (on && st.lastError) {
+    const msg = st.lastError === "WINFSP_MISSING" ? "O WinFsp não foi encontrado." : st.lastError;
+    dialog.showErrorBox("InfiniteDrive", `Não deu para montar a unidade:\n\n${msg}`);
+  }
 }
 
 function createWindow() {
@@ -225,12 +273,32 @@ function createTray() {
   updateTrayMenu();
 }
 
+function driveMenuItems() {
+  if (!drive) return [];
+  const st = drive.state();
+  const items = [
+    {
+      label: st.busy ? "Unidade Infinite: aguarde..." : `Unidade Infinite (${st.letter}:) no Explorador · 1 PB`,
+      type: "checkbox",
+      checked: st.enabled,
+      enabled: st.available && !st.busy,
+      click: (item) => toggleDrive(item.checked),
+    },
+  ];
+  if (st.mounted) items.push({ label: `Abrir a unidade ${st.letter}:`, click: () => drive.open() });
+  if (!st.available) items.push({ label: "(só com o InfiniteDrive aberto por este aplicativo)", enabled: false });
+  items.push({ type: "separator" });
+  return items;
+}
+
 function updateTrayMenu() {
+  if (!tray) return;
   const startup = app.getLoginItemSettings({ args: ["--hidden"] }).openAtLogin;
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: "Abrir o InfiniteDrive", click: showWindow },
       { type: "separator" },
+      ...driveMenuItems(),
       {
         label: "Iniciar com o Windows",
         type: "checkbox",
@@ -251,6 +319,8 @@ async function quit() {
   if (quitting) return;
   quitting = true;
   if (tray) tray.setToolTip("InfiniteDrive · salvando backup...");
+  // desmonta a unidade (espera um pouco os envios em andamento; o resto continua na próxima vez)
+  if (drive) await Promise.race([drive.stop({ waitUploadsMs: 15000 }), new Promise((r) => setTimeout(r, 25000))]);
   if (server && server.shutdown) await Promise.race([server.shutdown(), new Promise((r) => setTimeout(r, 15000))]);
   app.exit(0);
 }
